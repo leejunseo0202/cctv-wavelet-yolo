@@ -129,13 +129,15 @@ CCTV-Wavelet-YOLO/
 
 ## GPU 서버 설정 (vast.ai 등)
 
+> **브랜치 운영:** `main`은 개별연구 공개본(`v0.1.0-course`)으로 고정합니다. 논문 작업은 `paper` 브랜치에 쌓고, 실험별 `exp/*` 브랜치는 `paper`에서 갈라져 나와 다시 `paper`로 merge합니다. 논문 버전이 완성되면 `paper`를 `main`에 merge하고 `v1.0.0` 태그를 붙입니다.
+
 1. 인스턴스를 만듭니다.
    - **PyTorch 템플릿 (CUDA 12.x)**, RTX 3090
    - **디스크 250GB 이상** (vast.ai는 나중에 디스크를 늘릴 수 없습니다)
    - **On-demand** 과금
 2. 저장소를 받고 환경을 설정합니다.
    ```bash
-   git clone https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
+   git clone -b paper https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
    bash scripts/setup_server.sh
    ```
 3. AI Hub 데이터를 받아 압축을 푼 뒤, 경로를 지정해 다시 실행합니다. 데이터 변환, `data/data.yaml` 생성(절대경로), 분할 생성까지 진행됩니다.
