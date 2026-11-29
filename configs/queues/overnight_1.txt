@@ -1,0 +1,6 @@
+# 2026-11-29 overnight: Phase 0 (no training) -> Phase 0.5 H1-H3 on S-tune.
+# H4 needs the top two recipes from H2/H3, so the queue stops before it.
+bash scripts/run_phase0.sh
+python scripts/sweep.py configs/sweeps/H1_epochs.yaml --device 0
+python scripts/sweep.py configs/sweeps/H2_optim.yaml --device 0
+python scripts/sweep.py configs/sweeps/H3_aug.yaml --device 0

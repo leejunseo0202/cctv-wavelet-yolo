@@ -121,7 +121,10 @@ CCTV-Wavelet-YOLO/
 │   ├── setup_server.sh      # GPU 서버 초기 설정 (패키지, 데이터 변환, data.yaml, 분할)
 │   ├── run_phase0.sh        # Phase 0 실험 일괄 실행
 │   ├── extract_aihub.py     # AI Hub zip 압축 해제 (한글 파일명 처리, 해제 후 삭제)
-│   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨
+│   ├── pack_shards.py, push_shards.sh  # 변환된 데이터를 shard로 묶어 이어올리기
+│   ├── status_page.py       # 서버 상태 페이지 (휴대폰용)
+│   ├── autostop.py          # 유휴 시 인스턴스 자동 정지
+│   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨 (zip 직접 읽기, 640px 축소 지원)
 │   ├── compute_scene_priors.py
 │   ├── make_splits.py       # screening subset, 카메라 hold-out, 튜닝용(S-tune) 분할
 │   ├── sweep.py             # 학습 설정 격자 탐색 + S-tune 평가 (Phase 0.5)
@@ -144,26 +147,38 @@ CCTV-Wavelet-YOLO/
 
 > **브랜치 운영:** `main`은 개별연구 공개본(`v0.1.0-course`)으로 고정합니다. 논문 작업은 `paper` 브랜치에 쌓고, 실험별 `exp/*` 브랜치는 `paper`에서 갈라져 나와 다시 `paper`로 merge합니다. 논문 버전이 완성되면 `paper`를 `main`에 merge하고 `v1.0.0` 태그를 붙입니다.
 
-1. 인스턴스를 만듭니다.
-   - **PyTorch 템플릿 (CUDA 12.x)**, RTX 3090
-   - **디스크 170GB 이상** (vast.ai는 나중에 디스크를 늘릴 수 없습니다). 원본 zip이 약 95GB이고 압축을 풀어도 크기가 거의 같습니다. zip을 하나씩 올려 풀고 지우면 원본 약 95GB와 환경·체크포인트만 남습니다.
-   - **On-demand** 과금
-2. 저장소를 받고 환경을 설정합니다.
+1. **데이터를 로컬에서 640px로 변환합니다 (권장).** 원본 zip 약 95GB를 그대로 올리는 대신, AI Hub zip에서 바로 읽어 긴 변 640px JPEG(q95)와 YOLO 라벨을 만듭니다. 약 15GB가 되고 16코어 PC에서 20~30분 걸립니다. imgsz 640 학습은 원본을 쓸 때와 같은 픽셀을 봅니다. 서버 CPU의 JPEG 디코딩 부담도 크게 줄어듭니다.
    ```bash
-   git clone -b paper https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
-   bash scripts/setup_server.sh
-   ```
-3. AI Hub 데이터를 올리고 압축을 푼 뒤, 경로를 지정해 다시 실행합니다. 데이터 변환, `data/data.yaml` 생성(절대경로), scene prior 계산, 분할 생성까지 진행됩니다.
-   ```bash
-   # zip은 raw/zips/Training/, raw/zips/Validation/ 에 올립니다 (경로의 Training/Validation으로 분할을 구분)
-   python scripts/extract_aihub.py /workspace/raw/zips/*/*.zip --dest /workspace/raw --delete
-   AIHUB_IMAGES=/workspace/raw/images AIHUB_LABELS=/workspace/raw/labels bash scripts/setup_server.sh
+   python scripts/extract_aihub.py "<라벨 zip들>" --dest data/aihub_raw      # 라벨 JSON만 풉니다 (CP949 파일명 처리)
+   python scripts/prepare_dataset.py --images "<이미지 zip 폴더>" --labels data/aihub_raw/labels        --out data/yolo640 --max-side 640 --workers 13
+   python scripts/pack_shards.py data/yolo640 --out data/shards --shard-mb 500
    ```
    - [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)의 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"에서 `교통안전(Bbox)`의 원천 데이터(이미지 zip 67개, 약 95GB)와 라벨링 데이터(JSON zip 2개)를 Training·Validation 모두 받습니다.
-   - 라벨 zip은 파일명이 CP949라서 `unzip`으로 풀면 한글 폴더명이 깨집니다. `extract_aihub.py`를 씁니다.
-   - 변환된 `data/images/`는 원본을 가리키는 심볼릭 링크이므로 `/workspace/raw/images`는 지우지 않습니다.
+   - 원본 해상도가 필요한 실험(imgsz > 640, 원본 프레임 FPS 측정)은 필요한 부분만 따로 올립니다.
    - AI Hub 이용약관에 따라 데이터는 이 저장소에 포함하지 않습니다.
-4. 이후 다음 규칙을 지킵니다.
+2. 인스턴스를 만듭니다.
+   - **PyTorch (Vast) 템플릿**, RTX 3090, **On-demand** 과금, 디스크 80GB 이상 (원본 zip을 서버에서 풀 경우 170GB 이상)
+   - vast.ai는 나중에 디스크를 늘릴 수 없습니다.
+   - 카드에 표시된 네트워크 속도와 실제 속도가 크게 다를 수 있습니다. 접속하자마자 업로드 속도부터 확인하고, 너무 느리면 바로 다른 인스턴스로 바꿉니다.
+3. 저장소를 받고 데이터를 올린 뒤 설정 스크립트를 실행합니다. `data/data.yaml` 생성(절대경로), scene prior 계산, 분할 생성까지 진행됩니다.
+   ```bash
+   # 서버
+   git clone -b paper https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
+   # PC: shard를 하나씩 올리고 서버에서 SHA-256 확인 후 풀기 (중단돼도 이어서 진행)
+   bash scripts/push_shards.sh data/shards <포트> root@<주소> /workspace/cctv-wavelet-yolo/data
+   # 서버
+   bash scripts/setup_server.sh
+   ```
+   - 원본 zip을 서버에서 직접 풀 때는 `python scripts/extract_aihub.py <zips> --dest /workspace/raw --delete` 후 `AIHUB_IMAGES=/workspace/raw/images AIHUB_LABELS=/workspace/raw/labels bash scripts/setup_server.sh`를 실행합니다. 이 경우 `data/images/`는 원본을 가리키는 심볼릭 링크이므로 `/workspace/raw/images`는 지우지 않습니다.
+4. 상태 페이지와 자동 정지를 켭니다.
+   ```bash
+   mkdir -p logs
+   nohup python scripts/status_page.py --port 8384 > logs/status_page.log 2>&1 &
+   nohup python scripts/autostop.py > logs/autostop.log 2>&1 &
+   ```
+   - `status_page.py`: 업로드 진행률, GPU·디스크, 실행 중인 실험, 학습 epoch·mAP, 결과표, 최근 로그를 30초마다 갱신합니다. 인스턴스 포털(토큰 인증)을 통해 휴대폰으로 봅니다.
+   - `autostop.py`: 실험이 없고 GPU가 30분 이상 놀고 있으며 19~23시(KST) 밖이면 인스턴스를 **정지**합니다(삭제하지 않음). `logs/autostop.off` 파일을 만들면 잠시 끕니다.
+5. 이후 다음 규칙을 지킵니다.
    - 학습은 항상 `tmux` 안에서 실행합니다.
    - GPU 하나당 프로세스 하나로 돌립니다(`--device 0`, `--device 1` ...). 멀티 GPU DDP는 새 프로세스를 띄우는데, 이 프로세스가 커스텀 레이어 등록과 웨이블릿 설정을 물려받지 못해서 지원하지 않습니다.
 

@@ -1,0 +1,122 @@
+# 전체 실험 순서 (scripts/status_page.py가 읽어 진행 상황 페이지를 만듭니다)
+#
+# 단계(stage) 안의 작업(step)마다:
+#   done:    모두 만족하면 완료. exists: <glob> / upload_complete: true / sweep: <sweep yaml>
+#   running: 이 패턴의 프로세스가 돌고 있으면 "진행 중"
+#   results: 결과로 보여 줄 파일 (md·csv는 표, png는 그림)
+# 게이트 판단은 results/gates/<게이트 id>.md 에 적으면 해당 단계 아래에 표시됩니다.
+
+stages:
+  - id: prep
+    title: 준비 · 데이터
+    steps:
+      - id: upload
+        title: 데이터 업로드 (640px, 약 15GB)
+        done: [{upload_complete: true}]
+        running: "push_shards|tar xf"
+      - id: setup
+        title: 서버 설정 · scene prior · 분할 생성
+        done: [{exists: data/data.yaml}, {exists: configs/scene_priors.json}, {exists: data/splits/data_tune.yaml}]
+        running: "setup_server|make_splits|compute_scene_priors"
+        results: [results/phase0/splits.md]
+
+  - id: phase0
+    title: Phase 0 · 사전 점검 (학습 없음)
+    gate: G0
+    steps:
+      - id: E0-1_2
+        title: "E0-1·2 웨이블릿 의존도 점검 (채널 순서, WTC 끄기, ratio 변경)"
+        done: [{exists: results/phase0/probe.md}]
+        running: "phase0_probe"
+        results: [results/phase0/probe.md]
+      - id: E0-3
+        title: "E0-3 2D 히트맵 vs 가로 split (같은 면적에서 소형 객체 포함률)"
+        done: [{exists: results/phase0/heatmaps/coverage_curve.png}]
+        running: "scene_heatmaps"
+        results: [results/phase0/heatmaps/coverage_curve.png, results/phase0/heatmaps/coverage_curve.csv]
+      - id: E0-4
+        title: "E0-4 날짜별 화각 변화 (PTZ) 점검"
+        done: [{exists: results/phase0/views.csv}]
+        running: "check_views"
+        results: [results/phase0/views.csv]
+      - id: E0-6
+        title: "E0-6 카메라 hold-out · S-tune 분할 통계"
+        done: [{exists: results/phase0/splits.md}]
+        results: [results/phase0/splits.md]
+      - id: E0-5
+        title: "E0-5 1/5 subset이 전체 데이터를 대표하는가 (YOLOv8n 30 epoch × 2)"
+        done: [{exists: results/phase0/E0-5_v8n_full.csv}]
+        running: "E0-5_v8n"
+        results: [results/phase0/E0-5_v8n_subset.csv, results/phase0/E0-5_v8n_full.csv]
+
+  - id: phase05
+    title: Phase 0.5 · 공통 학습 레시피 튜닝 (S-tune)
+    gate: G0.5
+    steps:
+      - id: H1
+        title: "H1 학습 길이 (80 epoch 수렴 곡선)"
+        done: [{sweep: configs/sweeps/H1_epochs.yaml}]
+        running: "sweeps/H1_epochs"
+        results: [results/sweeps/H1_epochs.md]
+      - id: H2
+        title: "H2 옵티마이저 · 학습률 · batch"
+        done: [{sweep: configs/sweeps/H2_optim.yaml}]
+        running: "sweeps/H2_optim"
+        results: [results/sweeps/H2_optim.md]
+      - id: H3
+        title: "H3 증강 (mosaic, close_mosaic, scale)"
+        done: [{sweep: configs/sweeps/H3_aug.yaml}]
+        running: "sweeps/H3_aug"
+        results: [results/sweeps/H3_aug.md]
+      - id: H4
+        title: "H4 상위 레시피 확인 (seed 추가, A0·A3)"
+        done: [{sweep: configs/sweeps/H4_confirm.yaml}]
+        running: "sweeps/H4_confirm"
+        results: [results/sweeps/H4_confirm.md]
+
+  - id: phase1
+    title: Phase 1 · 공정한 ablation (A0~A5, seed 3개)
+    gate: G1
+    steps:
+      - id: A
+        title: "A0 YOLOv8n · A1 +P2 · A2 +WTC 전체 · A3 +가로 split · A4 +scene ratio · A5 mosaic 끔"
+        done: [{exists: results/phase1/summary.md}]
+        running: "sweeps/A_|phase1"
+        results: [results/phase1/summary.md]
+
+  - id: phase2
+    title: Phase 2 · 2D 장면 prior (oracle)
+    gate: G2
+    steps:
+      - id: B
+        title: "B1 hard mask · B2 soft mask · B3 전체 객체 mask · B4 증강 정합 · B5 P2 헤드 적용"
+        done: [{exists: results/phase2/summary.md}]
+        running: "sweeps/B_|phase2"
+        results: [results/phase2/summary.md]
+
+  - id: phase3
+    title: Phase 3 · 라벨 없는 prior와 일반화
+    steps:
+      - id: C
+        title: "C1 pseudo-prior · C2 처음 보는 카메라 · C3 외부 데이터셋 · C4 수렴 곡선"
+        done: [{exists: results/phase3/summary.md}]
+        running: "phase3"
+        results: [results/phase3/summary.md]
+
+  - id: phase4
+    title: Phase 4 · 효율 (sparse 연산, 속도)
+    steps:
+      - id: D
+        title: "D1 sparse WTC · D2 sparse P2 헤드 · D3 정확도-속도 곡선"
+        done: [{exists: results/phase4/summary.md}]
+        running: "phase4|benchmark_fps"
+        results: [results/phase4/summary.md]
+
+  - id: phase5
+    title: Phase 5 · 최종 비교 (전체 데이터)
+    steps:
+      - id: F
+        title: "최종 모델과 baseline 전체 학습 · 평가"
+        done: [{exists: results/phase5/summary.md}]
+        running: "phase5"
+        results: [results/phase5/summary.md]
