@@ -18,7 +18,7 @@
    - 고주파 서브밴드(LH, HL, HH)를 3×3 Conv로 `C` 채널로 압축하고, 2× 업샘플합니다.
    - 위→아래로 1→0이 되는 선형 램프 마스크를 곱합니다. split 아래 영역은 0으로 채웁니다.
 3. **Fusion.** 원래 C2f 특징과 웨이블릿 특징을 concat한 뒤 1×1 Conv로 압축합니다.
-4. **Scene-adaptive split ratio (선택).** 카메라마다 학습 라벨에서 소형 객체(긴 변 ≤ 40px) 하단 y좌표의 95 퍼센타일을 구해 split ratio로 씁니다(`configs/scene_priors.json`, 67개 카메라, 0.063–0.715, 중앙값 0.201).
+4. **Scene-adaptive split ratio (선택).** 카메라마다 학습 라벨에서 소형 객체(긴 변 ≤ 40px) 하단 y좌표의 95 퍼센타일을 구해 split ratio로 씁니다. 개별연구 값은 `configs/scene_priors_course.json`(67개 카메라, 0.063–0.715, 중앙값 0.201)에 있습니다. 이 값은 잘못 변환된 720p 라벨에서 계산됐으므로(알려진 문제 8번), 논문 실험은 서버에서 다시 계산한 `configs/scene_priors.json`을 씁니다.
 
 핵심 코드는 [`wavelet_yolo/modules.py`](wavelet_yolo/modules.py)이고, 네트워크 정의는 [`configs/yolov8n-p2-wavelet.yaml`](configs/yolov8n-p2-wavelet.yaml)입니다.
 
@@ -28,6 +28,8 @@
 
 **데이터:** AI Hub「교통문제 해결을 위한 CCTV 교통 영상(시내도로)」. 학습 145,410장, 검증 18,155장(225,334 객체), 8 클래스.
 **환경:** RTX 3090, PyTorch 2.2.2 + CUDA 12.1, Ultralytics 8.4.70, imgsz 640, 50 epoch.
+
+> ⚠️ 아래 수치는 모두 잘못 변환된 데이터로 학습·평가한 결과입니다. 이미지 약 24%가 다른 카메라 프레임과 짝지어졌고, 720p 이미지 약 10%의 박스가 어긋나 있었습니다(알려진 문제 8번). 기록으로만 남겨 두며 논문 비교에는 쓰지 않습니다.
 
 | 모델 | Params | GFLOPs | P | R | mAP50 | mAP50-95 | GPU FPS | E2E FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -89,6 +91,11 @@ FPS는 FP16, batch 1, 검증 이미지 1,000장 기준입니다. GPU FPS는 forw
 5. **Mosaic 증강이 위치 사전정보와 충돌합니다.** mosaic 이미지의 상단 40%는 원본 장면의 원경이 아닙니다. 그래서 위치 prior는 mosaic이 꺼지는 마지막 10 epoch에만 의미가 있습니다. 반대로 mosaic을 아예 끄면(`proposed_scene_adaptive_no_mosaic.csv`, 40 epoch에 중단) mAP50-95가 0.298로 크게 떨어졌습니다.
 6. **같은 카메라가 학습과 검증에 모두 들어 있습니다.** AI Hub 기본 Training/Validation 분할은 카메라를 공유합니다. 처음 보는 카메라에 대한 일반화는 아직 검증하지 않았습니다.
 7. **연산량 절감이 크지 않습니다.** split 아래쪽은 0으로 채울 뿐입니다. 뒤따르는 concat과 1×1 Conv는 전체 해상도에서 수행되므로 실제 연산 절감은 크지 않습니다.
+8. **데이터 변환에 버그가 두 개 있었습니다.** 원래 변환 코드(`dataSetConvertToYolo.py`)에서 발견했습니다. 원본 zip과 라벨 JSON을 전수 조사한 결과는 다음과 같습니다.
+   - **이미지를 파일명만으로 찾았습니다.** 라벨의 `file_name`은 `<카메라>/<시각>_S_<프레임>.jpg` 형식입니다. 그런데 시각·프레임이 같은 파일명이 여러 카메라에 겹칩니다(전체 163,905장 중 고유 파일명 124,845개). 파일명만으로 찾으면 마지막에 색인된 카메라의 이미지가 이기므로, **약 39,000장(학습 약 35,400장, 검증 약 3,600장)의 라벨이 다른 카메라 프레임과 짝지어졌습니다.** Training과 Validation 사이에 겹치는 파일명도 4,648개라서, 검증 라벨이 학습 이미지를 가리킨 경우도 있습니다.
+   - **모든 이미지를 1920×1080으로 가정했습니다.** JSON에는 이미지 크기가 없습니다. 실제로는 16,050장(학습 15,286, 검증 764)이 1280×720입니다. 같은 카메라 안에서도 해상도가 섞이고, `meta.resolution` 값도 실제와 다른 경우가 있습니다. 이 이미지의 박스는 720p 픽셀 좌표인데 1920×1080으로 정규화해서, 박스가 원래 크기의 2/3로 줄고 왼쪽 위로 밀렸습니다.
+   - [`scripts/prepare_dataset.py`](scripts/prepare_dataset.py)는 (split, 카메라, 파일명)으로 이미지를 찾고, JPEG 헤더에서 읽은 실제 크기로 정규화합니다. COCO 평가([`coco_eval.py`](wavelet_yolo/coco_eval.py))와 크기별 recall은 모든 이미지를 1920×1080 기준으로 환산해 크기 구간을 같게 맞춥니다.
+   - 그러므로 위 개별연구 결과는 비교 기준으로 쓸 수 없습니다. 논문 실험은 데이터를 다시 변환한 뒤 모두 새로 학습합니다.
 
 ---
 
@@ -105,13 +112,15 @@ CCTV-Wavelet-YOLO/
 │   ├── data.yaml            # 클래스 정의 템플릿 (실제 경로는 서버에서 data/data.yaml로 생성)
 │   ├── yolov8n-p2-wavelet.yaml  # 제안 모델
 │   ├── yolov8n-p2.yaml      # ablation: 웨이블릿 제거
-│   ├── scene_priors.json    # 카메라별 split ratio
+│   ├── scene_priors.json    # 카메라별 split ratio (서버에서 생성 후 커밋)
+│   ├── scene_priors_course.json  # 개별연구 값 (잘못된 720p 라벨 기준, 재현용)
 │   ├── recipe.yaml          # 모든 모델이 공유하는 학습 레시피 (Phase 0.5에서 확정)
 │   ├── sweeps/              # Phase 0.5 단계별 탐색 설정 (H1~H4)
 │   └── splits/              # 카메라 hold-out 분할 정의 (서버에서 생성 후 커밋)
 ├── scripts/
 │   ├── setup_server.sh      # GPU 서버 초기 설정 (패키지, 데이터 변환, data.yaml, 분할)
 │   ├── run_phase0.sh        # Phase 0 실험 일괄 실행
+│   ├── extract_aihub.py     # AI Hub zip 압축 해제 (한글 파일명 처리, 해제 후 삭제)
 │   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨
 │   ├── compute_scene_priors.py
 │   ├── make_splits.py       # screening subset, 카메라 hold-out, 튜닝용(S-tune) 분할
@@ -137,19 +146,22 @@ CCTV-Wavelet-YOLO/
 
 1. 인스턴스를 만듭니다.
    - **PyTorch 템플릿 (CUDA 12.x)**, RTX 3090
-   - **디스크 250GB 이상** (vast.ai는 나중에 디스크를 늘릴 수 없습니다)
+   - **디스크 170GB 이상** (vast.ai는 나중에 디스크를 늘릴 수 없습니다). 원본 zip이 약 95GB이고 압축을 풀어도 크기가 거의 같습니다. zip을 하나씩 올려 풀고 지우면 원본 약 95GB와 환경·체크포인트만 남습니다.
    - **On-demand** 과금
 2. 저장소를 받고 환경을 설정합니다.
    ```bash
    git clone -b paper https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
    bash scripts/setup_server.sh
    ```
-3. AI Hub 데이터를 받아 압축을 푼 뒤, 경로를 지정해 다시 실행합니다. 데이터 변환, `data/data.yaml` 생성(절대경로), 분할 생성까지 진행됩니다.
+3. AI Hub 데이터를 올리고 압축을 푼 뒤, 경로를 지정해 다시 실행합니다. 데이터 변환, `data/data.yaml` 생성(절대경로), scene prior 계산, 분할 생성까지 진행됩니다.
    ```bash
-   AIHUB_IMAGES=<이미지 폴더> AIHUB_LABELS=<라벨 JSON 폴더> bash scripts/setup_server.sh
+   # zip은 raw/zips/Training/, raw/zips/Validation/ 에 올립니다 (경로의 Training/Validation으로 분할을 구분)
+   python scripts/extract_aihub.py /workspace/raw/zips/*/*.zip --dest /workspace/raw --delete
+   AIHUB_IMAGES=/workspace/raw/images AIHUB_LABELS=/workspace/raw/labels bash scripts/setup_server.sh
    ```
-   - [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)의 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"입니다. 이미지와 바운딩박스 라벨을 받습니다.
-   - 리눅스에서는 AI Hub 다운로드 도구(aihubshell)를 쓰며, 본인 API 키가 필요합니다.
+   - [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)의 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"에서 `교통안전(Bbox)`의 원천 데이터(이미지 zip 67개, 약 95GB)와 라벨링 데이터(JSON zip 2개)를 Training·Validation 모두 받습니다.
+   - 라벨 zip은 파일명이 CP949라서 `unzip`으로 풀면 한글 폴더명이 깨집니다. `extract_aihub.py`를 씁니다.
+   - 변환된 `data/images/`는 원본을 가리키는 심볼릭 링크이므로 `/workspace/raw/images`는 지우지 않습니다.
    - AI Hub 이용약관에 따라 데이터는 이 저장소에 포함하지 않습니다.
 4. 이후 다음 규칙을 지킵니다.
    - 학습은 항상 `tmux` 안에서 실행합니다.

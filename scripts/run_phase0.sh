@@ -28,7 +28,7 @@ weights=()
 [ -f weights/proposed_scene_run.pt ] && weights+=("scene_run=weights/proposed_scene_run.pt")
 if ((${#weights[@]})); then
     run E0-1_2_probe python scripts/phase0_probe.py --weights "${weights[@]}" \
-        --scene-priors configs/scene_priors.json --device "$DEVICE" --out results/phase0
+        --scene-priors configs/scene_priors_course.json --device "$DEVICE" --out results/phase0
 else
     echo "[skip] E0-1/E0-2: no checkpoints in weights/"
 fi

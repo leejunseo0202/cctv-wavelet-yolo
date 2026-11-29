@@ -15,7 +15,7 @@ If "off" and "legacy" are close to "train", the detector barely uses the
 wavelet features.
 
     python scripts/phase0_probe.py --weights proposed=weights/proposed_ratio0.4.pt \
-        scene=weights/proposed_scene_run.pt --scene-priors configs/scene_priors.json
+        scene=weights/proposed_scene_run.pt --scene-priors configs/scene_priors_course.json
 """
 
 import argparse

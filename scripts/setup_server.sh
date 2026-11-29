@@ -3,12 +3,14 @@
 # Safe to re-run: finished steps are skipped.
 #
 #   bash scripts/setup_server.sh                      # environment only
+#   python scripts/extract_aihub.py <zips> --dest /workspace/raw --delete   # AI Hub zips -> raw/
 #   AIHUB_IMAGES=/workspace/raw/images AIHUB_LABELS=/workspace/raw/labels \
-#       bash scripts/setup_server.sh                  # + dataset conversion, splits
+#       bash scripts/setup_server.sh                  # + conversion, scene priors, splits
 #
 # Environment variables
 #   DATA_DIR      converted dataset root            (default: <repo>/data)
-#   AIHUB_IMAGES  extracted AI Hub image folder     (needed once, for conversion)
+#   AIHUB_IMAGES  extracted AI Hub image folder     (needed once, for conversion; keep it:
+#                 the converted dataset symlinks into it unless COPY_IMAGES=1)
 #   AIHUB_LABELS  extracted AI Hub JSON label folder
 #   COPY_IMAGES=1 copy images instead of symlinking (if the raw folder will be deleted)
 set -euo pipefail
@@ -67,10 +69,11 @@ elif [ -n "${AIHUB_IMAGES:-}" ] && [ -n "${AIHUB_LABELS:-}" ]; then
 else
     warn "no converted dataset and AIHUB_IMAGES / AIHUB_LABELS not set."
     cat <<'EOF'
-    Download the AI Hub dataset (교통문제 해결을 위한 CCTV 교통 영상(시내도로)) with the AI Hub
-    Linux download tool (aihubshell, needs your own AI Hub API key), extract the archives,
+    Download the AI Hub dataset (교통문제 해결을 위한 CCTV 교통 영상(시내도로), 교통안전(Bbox):
+    images + labels, Training + Validation), extract the zips with
+      python scripts/extract_aihub.py <zips> --dest /workspace/raw --delete
     then re-run:
-      AIHUB_IMAGES=<image folder> AIHUB_LABELS=<json folder> bash scripts/setup_server.sh
+      AIHUB_IMAGES=/workspace/raw/images AIHUB_LABELS=/workspace/raw/labels bash scripts/setup_server.sh
 EOF
     exit 0
 fi
@@ -86,12 +89,19 @@ print(f"wrote {root}/data.yaml")
 EOF
 [ "$DATA_DIR" = "$REPO/data" ] || ln -sfn "$DATA_DIR" "$REPO/data"
 
-step "6/6 Splits (subset, camera hold-out)"
+step "6/6 Scene priors and splits (subset, camera hold-out, S-tune)"
+# configs/scene_priors_course.json (course project) was computed from mis-scaled 720p labels.
+if [ -f configs/scene_priors.json ]; then
+    echo "found configs/scene_priors.json, keeping it"
+else
+    python scripts/compute_scene_priors.py --labels "$DATA_DIR/labels/train" --out configs/scene_priors.json
+fi
 python scripts/make_splits.py --data-root "$DATA_DIR" --out "$DATA_DIR/splits"
 
 cat <<EOF
 
 Setup done.
+  - Commit configs/scene_priors.json and configs/splits/*.json (they define the experiments).
   - Put the course-project checkpoints in $REPO/weights/ (see README "Phase 0").
   - Run Phase 0 inside tmux:   tmux new -s p0   then   bash scripts/run_phase0.sh
   - One training process per GPU (--device 0 / --device 1 ...); DDP is not supported.

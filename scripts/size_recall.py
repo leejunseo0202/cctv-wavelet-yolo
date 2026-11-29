@@ -1,4 +1,6 @@
-"""Recall by object size (longest side in pixels on the original frame).
+"""Recall by object size (longest side in pixels, measured on a 1920x1080 frame).
+
+The data mixes 1080p and 720p frames; sizes are binned in 1080p pixels for both.
 
 A GT box counts as detected if any prediction (class-agnostic, conf >= 0.25,
 NMS IoU 0.45) overlaps it with IoU >= 0.5. This reproduces
@@ -24,6 +26,7 @@ from tqdm import tqdm
 from ultralytics import YOLO
 
 import wavelet_yolo  # noqa: F401
+from wavelet_yolo.dataset_index import FRAME_H, FRAME_W
 
 
 def iou_matrix(a, b):
@@ -49,7 +52,7 @@ def load_gt(lbl_path, W, H):
                 continue
             xc, yc, w, h = map(float, p[1:5])
             boxes.append([(xc - w / 2) * W, (yc - h / 2) * H, (xc + w / 2) * W, (yc + h / 2) * H])
-            sizes.append(max(w * W, h * H))
+            sizes.append(max(w * FRAME_W, h * FRAME_H))
     return np.array(boxes).reshape(-1, 4), np.array(sizes)
 
 
