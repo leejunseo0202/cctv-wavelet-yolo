@@ -15,8 +15,8 @@ Writes image lists and Ultralytics data yamls to <out>/ (absolute paths):
   tune_{train,val}.txt + data_tune.yaml                       (S-tune)
       For hyper-parameter and method-parameter selection only. Per camera,
       --tune-frac of its *dates* in the training split become tune-val; the
-      remaining training images (every k-th frame, as for the subset) are
-      tune-train. Cameras with a single date stay entirely in tune-train.
+      remaining training images are tune-train. Both keep every k-th frame,
+      as for the subset. Cameras with a single date stay entirely in tune-train.
       The official validation split is never used for selection. The chosen
       dates are stored in --tune-json and reused if it exists.
 
@@ -160,7 +160,9 @@ def main(args):
             json.dump({"tune_dates": tune_dates, "tune_frac": args.tune_frac, "seed": args.seed}, f, indent=2)
         print(f"chose tune-val dates for {len(tune_dates)} cameras -> {args.tune_json}")
     held = {(c, d) for c, ds in tune_dates.items() for d in ds}
-    t_val = [e for e in train if (e.camera, e.date) in held]
+    # every k-th frame for tune-val too: consecutive frames are near duplicates, and Ultralytics
+    # validates after every epoch, so a full tune-val would cost as much as the training itself
+    t_val = make_subset([e for e in train if (e.camera, e.date) in held], args.subset_frac)
     t_train = make_subset([e for e in train if (e.camera, e.date) not in held], args.subset_frac)
     for name, lst in (("train", t_train), ("val", t_val)):
         write_list(os.path.join(args.out, f"tune_{name}.txt"), lst)
