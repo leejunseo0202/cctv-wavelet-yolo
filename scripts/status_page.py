@@ -50,7 +50,8 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.acc{color:var(--acc)}
 ol.tl{list-style:none;padding:0;margin:0}ol.tl>li{padding:6px 0;border-bottom:1px solid var(--line)}ol.tl>li:last-child{border:0}
 ol.tl ul{list-style:none;padding:2px 0 0 22px;margin:0;font-size:13px}
-.ic{display:inline-block;width:20px}.st-done{color:var(--ok)}.st-run{color:var(--acc);font-weight:650}.st-wait{color:var(--mut)}
+.ic{display:inline-block;width:20px}.row{display:flex;justify-content:space-between;gap:8px}
+.pct{font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}.bar.thin{height:4px;margin:3px 0 2px 20px}.st-done{color:var(--ok)}.st-run{color:var(--acc);font-weight:650}.st-wait{color:var(--mut)}
 details{background:var(--card);border-radius:12px;padding:10px 14px;margin:10px 0}summary{cursor:pointer;font-weight:600}
 img{max-width:100%;border-radius:8px;background:#fff}
 """
@@ -99,8 +100,13 @@ def upload_state():
           "done_bytes": sum(int(r[1]) for r in done), "rate": 0.0, "last": None,
           "complete": os.path.exists(os.path.join(up, "manifest.complete"))}
     p = os.path.join(up, "progress")
-    if os.path.exists(p) and st["done_bytes"]:
-        st["rate"] = st["done_bytes"] / 1e6 / max(os.path.getmtime(p) - os.path.getmtime(man), 1)
+    # rate from the finish times of the extracted shards (the manifest is re-copied while packing,
+    # so its mtime is not the start time): bytes finished after the first shard / time since it
+    marks = sorted((os.path.getmtime(os.path.join(up, r[0] + ".done")), int(r[1])) for r in done)
+    if len(marks) >= 2:
+        span = max(marks[-1][0] - marks[0][0], 1)
+        st["rate"] = sum(s for _, s in marks[1:]) / 1e6 / span
+    if os.path.exists(p):
         st["last"] = os.path.getmtime(p)
     return st
 
@@ -136,27 +142,35 @@ def run_epochs(run_dir):
 
 
 def step_state(step, procs, upload):
+    """(state, detail, fraction done). The fraction is measured where possible:
+    upload bytes, finished epochs / scored runs of a sweep, or the share of done-conditions met."""
     conds = step.get("done") or []
     detail = None
-    ok = bool(conds)
+    parts = []  # per condition: fraction in [0, 1]
     for c in conds:
         if "exists" in c:
-            ok &= bool(glob.glob(rel(c["exists"])))
+            parts.append(1.0 if glob.glob(rel(c["exists"])) else 0.0)
         elif "upload_complete" in c:
-            ok &= bool(upload and upload["complete"] and upload["done"] == upload["n"])
+            if upload and upload["complete"] and upload["done"] == upload["n"]:
+                parts.append(1.0)
+            else:
+                parts.append(upload["done_bytes"] / max(upload["bytes"], 1) * (1 if upload["complete"] else 0.99)
+                             if upload else 0.0)
         elif "sweep" in c:
             detail = sweep_state(c["sweep"])
-            ok &= detail["complete"]
-    if ok:
-        return "done", detail
+            runs = detail["runs"]
+            parts.append(1.0 if detail["complete"] else sum(
+                1.0 if r["scored"] else 0.95 if r["trained"] else 0.95 * r["epoch"] / max(r["epochs"] or 1, 1)
+                for r in runs) / len(runs))
+    frac = sum(parts) / len(parts) if parts else 0.0
+    if parts and all(x >= 1.0 for x in parts):
+        return "done", detail, 1.0
     pat = step.get("running")
     if pat and any(re.search(pat, l) for l in procs.splitlines() if "status_page" not in l):
-        return "run", detail
-    if detail and any(r["epoch"] or r["scored"] for r in detail["runs"]):
-        return "run", detail
-    if step["id"] == "upload" and upload and upload["done"]:
-        return "run", detail
-    return "wait", detail
+        return "run", detail, frac
+    if frac > 0:
+        return "run", detail, frac
+    return "wait", detail, frac
 
 
 def pipeline_state():
@@ -166,11 +180,11 @@ def pipeline_state():
     for s in cfg["stages"]:
         steps = []
         for st in s["steps"]:
-            state, detail = step_state(st, procs, upload)
-            steps.append({**st, "state": state, "detail": detail})
+            state, detail, frac = step_state(st, procs, upload)
+            steps.append({**st, "state": state, "detail": detail, "frac": frac})
         states = {x["state"] for x in steps}
         sstate = "done" if states == {"done"} else "run" if states & {"run", "done"} else "wait"
-        stages.append({**s, "steps": steps, "state": sstate})
+        stages.append({**s, "steps": steps, "state": sstate, "frac": sum(x["frac"] for x in steps) / len(steps)})
     current = next(((s, t) for s in stages for t in s["steps"] if t["state"] == "run"), None) \
         or next(((s, t) for s in stages for t in s["steps"] if t["state"] == "wait"), None)
     return stages, current, upload, procs
@@ -257,7 +271,8 @@ def section_now(current, upload):
     if not current:
         return '<div class="card now"><h2>지금</h2><div class="big ok">모든 단계 완료</div></div>'
     stage, step = current
-    head = f'<div class="mut">{esc(stage["title"])}</div><div class="big">{esc(step["title"])}</div>'
+    head = (f'<div class="mut">{esc(stage["title"])} · 단계 {stage["frac"] * 100:.0f}%</div>'
+            f'<div class="big">{esc(step["title"])} · {step["frac"] * 100:.0f}%</div>')
     state = (f'<span class="acc">진행 중</span>' if step["state"] == "run"
              else '<span class="warn">다음 작업 (아직 시작 안 함)</span>')
     body = ""
@@ -281,16 +296,32 @@ def section_timeline(stages):
     for s in stages:
         n_done = sum(t["state"] == "done" for t in s["steps"])
         sub = "".join(
-            f'<li class="st-{t["state"]}"><span class="ic">{ICON[t["state"]]}</span>{esc(t["title"])}</li>'
-            for t in s["steps"])
+            f'<li class="st-{t["state"]}"><span class="ic">{ICON[t["state"]]}</span>{esc(t["title"])}'
+            f'{pct(t)}</li>' for t in s["steps"])
         items.append(
-            f'<li><span class="st-{s["state"]}"><span class="ic">{ICON[s["state"]]}</span>{esc(s["title"])}</span>'
-            f' <span class="mut">{n_done}/{len(s["steps"])}</span><ul>{sub}</ul></li>')
+            f'<li><div class="row"><span class="st-{s["state"]}"><span class="ic">{ICON[s["state"]]}</span>'
+            f'{esc(s["title"])}</span><span class="pct st-{s["state"]}">{s["frac"] * 100:.0f}%</span></div>'
+            f'{mini_bar(s["frac"]) if s["state"] == "run" else ""}<ul>{sub}</ul></li>')
     done = sum(t["state"] == "done" for s in stages for t in s["steps"])
     total = sum(len(s["steps"]) for s in stages)
-    return (f'<div class="card"><h2>전체 실험 순서</h2>{bar(done / max(total, 1))}'
-            f'<div class="mut">작업 {done}/{total}개 완료 · ✓ 완료 ▶ 진행 중 ○ 대기</div>'
+    overall = sum(t["frac"] for s in stages for t in s["steps"]) / max(total, 1)
+    return (f'<div class="card"><h2>전체 실험 순서 · {overall * 100:.0f}%</h2>{bar(overall)}'
+            f'<div class="mut">작업 {done}/{total}개 완료 · ✓ 완료 ▶ 진행 중 ○ 대기 · 단계 %는 작업 진행률의 평균</div>'
             f'<ol class="tl">{"".join(items)}</ol></div>')
+
+
+def pct(t):
+    if t["state"] == "done":
+        return ' <span class="pct st-done">100%</span>'
+    if t["frac"] > 0:
+        return f' <span class="pct st-run">{t["frac"] * 100:.0f}%</span>'
+    if t["state"] == "run":
+        return ' <span class="pct st-run">진행 중</span>'
+    return ""
+
+
+def mini_bar(frac):
+    return f'<div class="bar thin"><i style="width:{max(0.0, min(1.0, frac)) * 100:.1f}%"></i></div>'
 
 
 def section_results(stages, current):
@@ -381,9 +412,12 @@ def section_autostop():
     ko = msg
     m = re.match(r"busy: (.*)", msg)
     if m:
-        ko = f"작업 중이라 정지하지 않음 ({m.group(1)})"
+        why = m.group(1)
+        why = (why.replace("experiment running: ", "실험 실행 중: ").replace("GPU busy", "GPU 사용 중")
+               .replace("dataset upload in progress", "데이터 업로드 중"))
+        ko = f"작업 중이라 정지하지 않음 ({why})"
     elif "working time" in msg:
-        ko = f"유휴 상태지만 작업 시간대(19~23시)라 정지하지 않음 · {msg.split(';')[0].replace('idle', '유휴')}"
+        ko = f"유휴 상태지만 작업 시간대(19~23시)라 정지하지 않음 · {msg.split(';')[0].replace('idle', '유휴').replace('min', '분')}"
     elif "stopping in" in msg:
         ko = f"유휴 상태 · 약 {s.get('will_stop_in_min')}분 뒤 인스턴스 정지 예정"
     elif "stopping the instance" in msg:
