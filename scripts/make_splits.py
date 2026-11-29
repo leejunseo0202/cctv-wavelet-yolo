@@ -1,0 +1,158 @@
+"""Phase 0 (E0-5, E0-6): screening subset and camera hold-out split.
+
+Writes image lists and Ultralytics data yamls to <out>/ (absolute paths):
+
+  subset_train.txt + data_subset.yaml
+      Every k-th frame (k = round(1/--subset-frac)) of each (camera, date)
+      group of the training split, in frame order. Validation stays complete.
+
+  holdout_{train,val,test}.txt + data_holdout.yaml
+      --holdout-frac of the cameras are moved to `test` (all their train AND
+      val images). Cameras are stratified by type prefix (BC / SC ...) and by
+      small-object ratio. The chosen cameras are stored in --cameras-json; if
+      that file exists it is reused, so the split is reproducible.
+
+A statistics table is written to <stats>.
+
+    python scripts/make_splits.py --data-root data
+"""
+
+import argparse
+import json
+import os
+import random
+from collections import defaultdict
+
+import _bootstrap  # noqa: F401
+import yaml
+
+from wavelet_yolo.dataset_index import DEFAULT_SMALL_PX, index_split
+
+
+def write_list(path, entries):
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(e.path + "\n" for e in entries)
+
+
+def write_yaml(path, data_root, names, **splits):
+    cfg = {"path": os.path.abspath(data_root), **{k: os.path.abspath(v) for k, v in splits.items()}}
+    cfg["names"] = names
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+
+
+def make_subset(train, frac):
+    k = max(1, round(1 / frac))
+    groups = defaultdict(list)
+    for e in train:
+        groups[(e.camera, e.date)].append(e)
+    out = []
+    for g in groups.values():
+        g.sort(key=lambda e: (e.frame, e.path))
+        out.extend(g[::k])
+    return sorted(out, key=lambda e: e.path)
+
+
+def choose_holdout(entries, frac, seed):
+    stats = defaultdict(lambda: [0, 0])  # camera -> [objects, small objects]
+    for e in entries:
+        stats[e.camera][0] += e.n_obj
+        stats[e.camera][1] += e.n_small
+    by_prefix = defaultdict(list)
+    for cam, (n, s) in stats.items():
+        by_prefix[cam[:2]].append((s / max(n, 1), cam))
+
+    rng = random.Random(seed)
+    k = max(1, round(1 / frac))
+    chosen = []
+    for prefix in sorted(by_prefix):
+        cams = sorted(by_prefix[prefix])  # by small-object ratio
+        for i in range(0, len(cams), k):  # one camera per bin of k similar cameras
+            bin_ = cams[i : i + k]
+            if len(bin_) == k or rng.random() < len(bin_) / k:
+                chosen.append(rng.choice(bin_)[1])
+    return sorted(chosen)
+
+
+def summarize(name, entries):
+    cams = {e.camera for e in entries}
+    n_obj = sum(e.n_obj for e in entries)
+    n_small = sum(e.n_small for e in entries)
+    return f"| {name} | {len(cams)} | {len(entries)} | {n_obj} | {n_small} | {n_small / max(n_obj, 1):.3f} |"
+
+
+def main(args):
+    os.makedirs(args.out, exist_ok=True)
+    with open(args.base_yaml, encoding="utf-8") as f:
+        names = yaml.safe_load(f)["names"]
+
+    print("indexing ...")
+    train = index_split(args.data_root, "train", small_px=args.small_px)
+    val = index_split(args.data_root, "val", small_px=args.small_px)
+    print(f"train {len(train)} images, val {len(val)} images")
+
+    # subset (E0-5)
+    subset = make_subset(train, args.subset_frac)
+    write_list(os.path.join(args.out, "subset_train.txt"), subset)
+    write_yaml(
+        os.path.join(args.out, "data_subset.yaml"), args.data_root, names,
+        train=os.path.join(args.out, "subset_train.txt"), val=os.path.join(args.data_root, "images", "val"),
+    )
+
+    # camera hold-out (E0-6)
+    if os.path.exists(args.cameras_json):
+        with open(args.cameras_json, encoding="utf-8") as f:
+            holdout = json.load(f)["holdout_cameras"]
+        print(f"reusing {len(holdout)} hold-out cameras from {args.cameras_json}")
+    else:
+        holdout = choose_holdout(train + val, args.holdout_frac, args.seed)
+        os.makedirs(os.path.dirname(args.cameras_json) or ".", exist_ok=True)
+        with open(args.cameras_json, "w", encoding="utf-8") as f:
+            json.dump(
+                {"holdout_cameras": holdout, "holdout_frac": args.holdout_frac, "seed": args.seed,
+                 "small_px": args.small_px}, f, indent=2,
+            )
+        print(f"chose {len(holdout)} hold-out cameras -> {args.cameras_json}")
+    hold = set(holdout)
+    h_train = [e for e in train if e.camera not in hold]
+    h_val = [e for e in val if e.camera not in hold]
+    h_test = [e for e in train + val if e.camera in hold]
+    for name, lst in (("train", h_train), ("val", h_val), ("test", h_test)):
+        write_list(os.path.join(args.out, f"holdout_{name}.txt"), lst)
+    write_yaml(
+        os.path.join(args.out, "data_holdout.yaml"), args.data_root, names,
+        **{s: os.path.join(args.out, f"holdout_{s}.txt") for s in ("train", "val", "test")},
+    )
+
+    table = [
+        f"# Splits (small = longest side <= {args.small_px:g}px on 1920x1080)",
+        "",
+        "| split | cameras | images | objects | small objects | small ratio |",
+        "|---|---:|---:|---:|---:|---:|",
+        summarize("original train", train),
+        summarize("original val", val),
+        summarize(f"subset train (1/{max(1, round(1 / args.subset_frac))})", subset),
+        summarize("holdout train", h_train),
+        summarize("holdout val", h_val),
+        summarize("holdout test (unseen cameras)", h_test),
+        "",
+        f"hold-out cameras ({len(holdout)}): {', '.join(holdout)}",
+    ]
+    os.makedirs(os.path.dirname(args.stats) or ".", exist_ok=True)
+    with open(args.stats, "w", encoding="utf-8") as f:
+        f.write("\n".join(table) + "\n")
+    print("\n".join(table))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--data-root", default="data")
+    p.add_argument("--base-yaml", default="configs/data.yaml", help="for class names")
+    p.add_argument("--out", default="data/splits")
+    p.add_argument("--subset-frac", type=float, default=0.2)
+    p.add_argument("--holdout-frac", type=float, default=0.2)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--small-px", type=float, default=DEFAULT_SMALL_PX)
+    p.add_argument("--cameras-json", default="configs/splits/holdout_cameras.json")
+    p.add_argument("--stats", default="results/phase0/splits.md")
+    main(p.parse_args())

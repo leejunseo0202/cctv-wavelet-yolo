@@ -1,4 +1,14 @@
-from .modules import DEFAULT_SPLIT_RATIO, WaveletFusionBlock, WTCBlock, get_split_ratio, register, set_channel_order, set_split_ratio
+from .modules import (
+    DEFAULT_SPLIT_RATIO,
+    WaveletFusionBlock,
+    WTCBlock,
+    configure,
+    get_split_ratio,
+    register,
+    set_channel_order,
+    set_ramp,
+    set_split_ratio,
+)
 
 register()
 
@@ -6,8 +16,10 @@ __all__ = [
     "DEFAULT_SPLIT_RATIO",
     "WTCBlock",
     "WaveletFusionBlock",
+    "configure",
     "get_split_ratio",
     "register",
     "set_channel_order",
+    "set_ramp",
     "set_split_ratio",
 ]

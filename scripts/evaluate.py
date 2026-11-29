@@ -18,14 +18,15 @@ from wavelet_yolo.scene import load_scene_priors, make_scene_validator
 
 
 def main(args):
-    wavelet_yolo.set_channel_order("legacy" if args.legacy_channel_order else "train")
+    ratio = 0.0 if args.disable_wavelet else args.split_ratio
+    wavelet_yolo.configure(channel_order="legacy" if args.legacy_channel_order else "train", ramp=not args.no_ramp)
     validator = None
     if args.scene_priors:
-        validator = make_scene_validator(load_scene_priors(args.scene_priors), args.split_ratio)
+        validator = make_scene_validator(load_scene_priors(args.scene_priors), ratio)
 
     rows = []
     for w in args.weights:
-        wavelet_yolo.set_split_ratio(args.split_ratio)
+        wavelet_yolo.set_split_ratio(ratio)
         m = YOLO(w).val(
             data=args.data, split="val", imgsz=args.imgsz, batch=args.batch, device=args.device,
             validator=validator, verbose=True, plots=False,
@@ -40,12 +41,14 @@ def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--weights", nargs="+", required=True)
-    p.add_argument("--data", default="configs/data.yaml")
+    p.add_argument("--data", default="data/data.yaml")
     p.add_argument("--imgsz", type=int, default=640)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--device", default="0")
     p.add_argument("--split-ratio", type=float, default=wavelet_yolo.DEFAULT_SPLIT_RATIO)
     p.add_argument("--scene-priors", default=None)
+    p.add_argument("--disable-wavelet", action="store_true", help="zero the wavelet branch at test time")
+    p.add_argument("--no-ramp", action="store_true")
     p.add_argument(
         "--legacy-channel-order", action="store_true",
         help="use the sub-band channel order of the original eval script (mismatched with training)",

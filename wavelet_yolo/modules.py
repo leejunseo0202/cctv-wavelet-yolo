@@ -65,6 +65,29 @@ def set_channel_order(order: str) -> None:
     _channel_order = order
 
 
+# Vertical 1 -> 0 ramp over the wavelet region. Disable it (with split ratio
+# 1.0) to get a plain full-image wavelet branch for ablations.
+_use_ramp = True
+
+
+def set_ramp(enabled: bool) -> None:
+    global _use_ramp
+    _use_ramp = bool(enabled)
+
+
+def configure(split_ratio=None, channel_order=None, ramp=None) -> None:
+    """Set several WTCBlock options at once (``None`` leaves an option unchanged).
+
+    A split ratio of 0 disables the wavelet branch (its output becomes zeros).
+    """
+    if split_ratio is not None:
+        set_split_ratio(split_ratio)
+    if channel_order is not None:
+        set_channel_order(channel_order)
+    if ramp is not None:
+        set_ramp(ramp)
+
+
 class WTCBlock(nn.Module):
     def __init__(self, in_channels):
         super().__init__()
@@ -86,10 +109,12 @@ class WTCBlock(nn.Module):
 
     def _forward(self, x, ratio):
         B, C, H, W = x.shape
-        split_h = int(H * ratio)
+        split_h = int(round(H * min(max(ratio, 0.0), 1.0), 6))
         if split_h % 2 != 0:
             split_h += 1
         split_h = min(split_h, H)
+        if split_h == 0:  # wavelet branch disabled
+            return torch.zeros_like(x)
 
         x_top = x[:, :, :split_h, :]
         orig_dtype = x.dtype
@@ -108,8 +133,9 @@ class WTCBlock(nn.Module):
         if top.shape[-2:] != (split_h, W):
             top = F.interpolate(top, size=(split_h, W), mode="nearest")
 
-        ramp = torch.linspace(1.0, 0.0, steps=split_h, device=x.device, dtype=top.dtype)
-        top = top * ramp.view(1, 1, split_h, 1)
+        if _use_ramp:
+            ramp = torch.linspace(1.0, 0.0, steps=split_h, device=x.device, dtype=top.dtype)
+            top = top * ramp.view(1, 1, split_h, 1)
 
         bottom = torch.zeros(B, C, H - split_h, W, device=x.device, dtype=top.dtype)
         return torch.cat([top, bottom], dim=2)

@@ -79,7 +79,7 @@ FPS는 FP16, batch 1, 검증 이미지 1,000장 기준입니다. GPU FPS는 forw
 2. **"scene-adaptive" 학습은 실제로 동작하지 않았습니다.** 원래 코드(Ultralytics 8.4.70)에는 두 가지 문제가 있었습니다.
    - `on_train_batch_start` 콜백에서 `trainer.batch`를 읽었는데, 이 속성은 존재하지 않습니다. 그래서 예외가 났고 ratio가 항상 0.4로 남았습니다.
    - 덮어쓴 `build_dataloader` 메서드는 trainer가 호출하지 않습니다(실제로는 `get_dataloader`를 씁니다). 그래서 카메라별 배치도 만들어지지 않았습니다.
-   - 결과적으로 표의 scene-adaptive 실행은 "COCO 가중치 일부 전이 + ratio 0.4 고정"입니다. 이 저장소의 [`wavelet_yolo/scene.py`](wavelet_yolo/scene.py)는 `get_dataloader`/`preprocess_batch`/validator를 후킹하도록 고쳤습니다. **아직 GPU에서 재학습해 검증하지는 않았습니다.**
+   - 결과적으로 표의 scene-adaptive 실행은 "COCO 가중치 일부 전이 + ratio 0.4 고정"입니다. 이 저장소의 [`wavelet_yolo/scene.py`](wavelet_yolo/scene.py)는 `get_dataloader`/`preprocess_batch`/validator를 후킹하도록 고쳤습니다. CPU에서 합성 데이터로 1 epoch 학습해, 배치마다 해당 카메라의 ratio가 적용되는 것을 확인했습니다. **GPU 전체 재학습은 아직입니다.**
 3. **P2 헤드와 웨이블릿의 효과가 분리되지 않았습니다.** Proposed는 P2 헤드와 웨이블릿 브랜치를 함께 추가했습니다. 백본의 C2f 반복 수도 YOLOv8n(1-2-2-1)과 달리 모두 1입니다. 웨이블릿만 뺀 [`configs/yolov8n-p2.yaml`](configs/yolov8n-p2.yaml) ablation이 필요합니다.
 4. **학습 조건이 모델마다 다릅니다.**
    - YOLOv8n·YOLO11n은 COCO 사전학습에서 시작했고, Proposed(ratio 0.4)는 scratch 학습입니다.
@@ -97,53 +97,90 @@ FPS는 FP16, batch 1, 검증 이미지 1,000장 기준입니다. GPU FPS는 forw
 ```
 CCTV-Wavelet-YOLO/
 ├── wavelet_yolo/            # 패키지: import 시 Ultralytics에 커스텀 레이어 등록
-│   ├── modules.py           #   WTCBlock, WaveletFusionBlock, split ratio / channel order 설정
-│   └── scene.py             #   카메라별 배치 샘플러, scene-adaptive trainer / validator
+│   ├── modules.py           #   WTCBlock, WaveletFusionBlock, split ratio / channel order / ramp 설정
+│   ├── scene.py             #   카메라별 배치 샘플러, scene-adaptive trainer / validator
+│   └── dataset_index.py     #   파일명(카메라·날짜·프레임)과 라벨 통계
 ├── configs/
-│   ├── data.yaml            # 데이터셋 설정 (path 수정 필요)
+│   ├── data.yaml            # 클래스 정의 템플릿 (실제 경로는 서버에서 data/data.yaml로 생성)
 │   ├── yolov8n-p2-wavelet.yaml  # 제안 모델
 │   ├── yolov8n-p2.yaml      # ablation: 웨이블릿 제거
-│   └── scene_priors.json    # 카메라별 split ratio
+│   ├── scene_priors.json    # 카메라별 split ratio
+│   └── splits/              # 카메라 hold-out 분할 정의 (서버에서 생성 후 커밋)
 ├── scripts/
+│   ├── setup_server.sh      # GPU 서버 초기 설정 (패키지, 데이터 변환, data.yaml, 분할)
+│   ├── run_phase0.sh        # Phase 0 실험 일괄 실행
 │   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨
 │   ├── compute_scene_priors.py
+│   ├── make_splits.py       # screening subset, 카메라 hold-out 분할
+│   ├── scene_heatmaps.py    # 카메라별 2D 소형 객체 히트맵, 가로 split과 비교
+│   ├── check_views.py       # 카메라별 날짜 간 화각 변화(PTZ) 점검
+│   ├── phase0_probe.py      # 학습된 모델의 웨이블릿 의존도 점검 (재학습 없음)
 │   ├── train.py             # baseline / proposed / ablation 학습
 │   ├── evaluate.py          # mAP 평가
 │   ├── benchmark_fps.py     # FPS 측정
 │   ├── size_recall.py       # 크기별 recall
 │   └── infer_video.py       # 영상 추론 + FPS 오버레이
-├── results/                 # 개별연구 시점의 결과 (로그, 학습 곡선, 그림)
+├── results/                 # 결과 (개별연구 시점 결과, phase0/ ...)
 ├── docs/
 └── legacy/v1_mask_fusion/   # 초기 버전(카메라별 마스크 텐서 융합), 참고용
 ```
 
 ---
 
-## 설치
+## GPU 서버 설정 (vast.ai 등)
 
-```bash
-conda create -n wavelet-yolo python=3.9 -y
-conda activate wavelet-yolo
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-pip install -r requirements.txt
-```
-
-## 데이터 준비
-
-1. [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)에서 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"의 이미지와 바운딩박스 라벨을 받습니다. AI Hub 이용약관에 따라 데이터는 이 저장소에 포함하지 않습니다.
-2. YOLO 형식으로 변환합니다. 파일명 앞에 카메라 ID가 붙습니다(`BC1000101_xxx.jpg`).
+1. 인스턴스를 만듭니다.
+   - **PyTorch 템플릿 (CUDA 12.x)**, RTX 3090
+   - **디스크 250GB 이상** (vast.ai는 나중에 디스크를 늘릴 수 없습니다)
+   - **On-demand** 과금
+2. 저장소를 받고 환경을 설정합니다.
    ```bash
-   python scripts/prepare_dataset.py --images "<이미지 폴더>" --labels "<라벨 JSON 폴더>" --out data
+   git clone https://github.com/leejunseo0202/cctv-wavelet-yolo.git && cd cctv-wavelet-yolo
+   bash scripts/setup_server.sh
    ```
-3. `configs/data.yaml`의 `path`를 수정합니다.
-4. (선택) scene prior를 다시 계산합니다.
+3. AI Hub 데이터를 받아 압축을 푼 뒤, 경로를 지정해 다시 실행합니다. 데이터 변환, `data/data.yaml` 생성(절대경로), 분할 생성까지 진행됩니다.
    ```bash
-   python scripts/compute_scene_priors.py --labels data/labels/train --out configs/scene_priors.json
+   AIHUB_IMAGES=<이미지 폴더> AIHUB_LABELS=<라벨 JSON 폴더> bash scripts/setup_server.sh
    ```
+   - [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)의 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"입니다. 이미지와 바운딩박스 라벨을 받습니다.
+   - 리눅스에서는 AI Hub 다운로드 도구(aihubshell)를 쓰며, 본인 API 키가 필요합니다.
+   - AI Hub 이용약관에 따라 데이터는 이 저장소에 포함하지 않습니다.
+4. 이후 다음 규칙을 지킵니다.
+   - 학습은 항상 `tmux` 안에서 실행합니다.
+   - GPU 하나당 프로세스 하나로 돌립니다(`--device 0`, `--device 1` ...). 멀티 GPU DDP는 새 프로세스를 띄우는데, 이 프로세스가 커스텀 레이어 등록과 웨이블릿 설정을 물려받지 못해서 지원하지 않습니다.
+
+> Ultralytics는 data.yaml의 상대경로를 yaml 파일 위치가 아니라 실행 위치 기준으로 해석합니다. 그래서 `setup_server.sh`가 절대경로로 된 `data/data.yaml`을 생성합니다.
+
+## Phase 0: 사전 점검
+
+재학습 없이 기존 결과의 신뢰성과 2D prior의 잠재력을 확인합니다(약 1시간).
+
+1. 개별연구 체크포인트를 서버의 `weights/`에 올립니다.
+
+   | 파일 | 원본 |
+   |---|---|
+   | `weights/proposed_ratio0.4.pt` | `checkpoints/wavelet_v3_P5/weights/best.pt` |
+   | `weights/proposed_scene_run.pt` | `results/wavelet_v4_scene_based/weights/best.pt` |
+
+2. 실행합니다.
+   ```bash
+   bash scripts/run_phase0.sh           # E0-1~E0-4, E0-6
+   bash scripts/run_phase0.sh --train   # + E0-5 (subset vs 전체 데이터, 1~2일)
+   ```
+
+| ID | 스크립트 | 확인하는 것 | 결과 |
+|---|---|---|---|
+| E0-1, E0-2 | `phase0_probe.py` | 다음 설정으로 바꿨을 때 mAP 변화: 웨이블릿 끄기, legacy 채널 순서, ratio 변경, 전체 영역, scene ratio | `results/phase0/probe.md` |
+| E0-3 | `scene_heatmaps.py` | 같은 면적에서 소형 객체를 얼마나 포함하는지: 2D 히트맵 vs 가로 split | `results/phase0/heatmaps/coverage_curve.png` |
+| E0-4 | `check_views.py` | 날짜별 화각 변화 (PTZ) | `results/phase0/views.csv` |
+| E0-5 | `train.py` | 1/5 subset이 전체 데이터 결과를 대표하는지 | `results/phase0/E0-5_*.csv` |
+| E0-6 | `make_splits.py` | 카메라 hold-out 분할과 통계 | `results/phase0/splits.md`, `configs/splits/holdout_cameras.json` |
+
+`outputs/`(히트맵 오버레이, 화각 비교 시트)에는 데이터셋 이미지가 들어가므로 커밋하지 않습니다.
 
 ## 사용법
 
-모든 명령은 저장소 루트에서 실행합니다.
+모든 명령은 저장소 루트에서 실행합니다. `--data` 기본값은 `data/data.yaml`입니다.
 
 ```bash
 # Baseline
@@ -153,8 +190,9 @@ python scripts/train.py --model yolo11n.pt --name yolo11n --batch 64
 # 제안 모델 (ratio 0.4 고정, 표의 Proposed와 같은 설정)
 python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed
 
-# Ablation: 웨이블릿 제거
+# Ablation: 웨이블릿 제거 / 웨이블릿 전체 영역(split·램프 없음)
 python scripts/train.py --model configs/yolov8n-p2.yaml --name p2_only
+python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name wtc_full --split-ratio 1.0 --no-ramp
 
 # Scene-adaptive
 python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_scene \
@@ -163,6 +201,7 @@ python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_
 # 평가
 python scripts/evaluate.py --weights runs/proposed/weights/best.pt runs/yolov8n/weights/best.pt
 python scripts/evaluate.py --weights runs/proposed/weights/best.pt --legacy-channel-order   # 원래 평가 방식
+python scripts/evaluate.py --weights runs/proposed/weights/best.pt --disable-wavelet        # 웨이블릿 끄고 평가
 python scripts/benchmark_fps.py --weights runs/proposed/weights/best.pt --source data/images/val
 python scripts/size_recall.py --weights yolov8n=runs/yolov8n/weights/best.pt proposed=runs/proposed/weights/best.pt
 ```

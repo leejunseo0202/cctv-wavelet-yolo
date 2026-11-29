@@ -2,6 +2,8 @@
 /data/
 /runs/
 /outputs/
+/weights/
+/logs/
 *.mp4
 *.cache
 
