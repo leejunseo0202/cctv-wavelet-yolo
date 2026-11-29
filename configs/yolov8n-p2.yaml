@@ -1,0 +1,42 @@
+# Ablation: same 4-scale (P2-P5) network as yolov8n-p2-wavelet.yaml,
+# but WITHOUT the wavelet branch (WTCBlock / WaveletFusionBlock / 1x1 compress).
+# Use this to separate the effect of the P2 head from the effect of the wavelet branch.
+
+nc: 8
+scales:
+  n: [1.0, 1.0, 1024]
+
+backbone:
+  - [-1, 1, Conv, [16, 3, 2]]          # 0 P1/2
+  - [-1, 1, Conv, [32, 3, 2]]          # 1 P2/4
+  - [-1, 1, C2f, [32, True]]           # 2 -> P2
+  - [-1, 1, Conv, [64, 3, 2]]          # 3 P3/8
+  - [-1, 1, C2f, [64, True]]           # 4 -> P3
+  - [-1, 1, Conv, [128, 3, 2]]         # 5 P4/16
+  - [-1, 1, C2f, [128, True]]          # 6 -> P4
+  - [-1, 1, Conv, [256, 3, 2]]         # 7 P5/32
+  - [-1, 1, C2f, [256, True]]          # 8
+  - [-1, 1, SPPF, [256, 5]]            # 9 -> P5
+
+head:
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]   # 10
+  - [[10, 6], 1, Concat, [1]]                    # 11
+  - [-1, 1, C2f, [128]]                          # 12
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]   # 13
+  - [[13, 4], 1, Concat, [1]]                    # 14
+  - [-1, 1, C2f, [64]]                           # 15
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]   # 16
+  - [[16, 2], 1, Concat, [1]]                    # 17
+  - [-1, 1, C2f, [32]]                           # 18 -> P2 out
+
+  - [-1, 1, Conv, [32, 3, 2]]                    # 19
+  - [[19, 15], 1, Concat, [1]]                   # 20
+  - [-1, 1, C2f, [64]]                           # 21 -> P3 out
+  - [-1, 1, Conv, [64, 3, 2]]                    # 22
+  - [[22, 12], 1, Concat, [1]]                   # 23
+  - [-1, 1, C2f, [128]]                          # 24 -> P4 out
+  - [-1, 1, Conv, [128, 3, 2]]                   # 25
+  - [[25, 9], 1, Concat, [1]]                    # 26
+  - [-1, 1, C2f, [256]]                          # 27 -> P5 out
+
+  - [[18, 21, 24, 27], 1, Detect, [nc]]          # 28

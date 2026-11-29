@@ -1,0 +1,25 @@
+# data & outputs
+/data/
+/runs/
+/outputs/
+*.mp4
+*.cache
+
+# weights (publish via GitHub Releases / Hugging Face instead)
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+envs/
+
+# misc
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,10 @@
+# torch / torchvision: install the CUDA build for your system first (see README)
+ultralytics==8.4.70
+pytorch_wavelets @ git+https://github.com/fbcotter/pytorch_wavelets.git
+setuptools<81          # pytorch_wavelets imports pkg_resources
+PyWavelets
+opencv-python
+numpy
+pandas
+matplotlib
+tqdm

@@ -1,0 +1,150 @@
+[⏱️ 속도 측정] 1. Baseline (YOLOv8n) 모델의 벤치마크를 시작합니다...
+  -> GPU 웜업 중 (10장)...
+  -> 속도 측정 중 (1000장)...
+ [1. Baseline (YOLOv8n) 속도 측정 완료]
+  - E2E 속도 (전처리/후처리 포함): 67.71 FPS
+  - 순수 GPU 연산 속도 (논문 기재용): 92.47 FPS
+
+
+[⏱️ 속도 측정] 2. yolo11n (YOLOv11n) 모델의 벤치마크를 시작합니다...
+  -> GPU 웜업 중 (10장)...
+  -> 속도 측정 중 (1000장)...
+ [2. yolo11n (YOLOv11n) 속도 측정 완료]
+  - E2E 속도 (전처리/후처리 포함): 53.03 FPS
+  - 순수 GPU 연산 속도 (논문 기재용): 66.98 FPS
+
+
+[⏱️ 속도 측정] 2. SOTA (YOLO-TLP) 모델의 벤치마크를 시작합니다...
+  -> GPU 웜업 중 (10장)...
+  -> 속도 측정 중 (1000장)...
+ [2. SOTA (YOLO-TLP) 속도 측정 완료]
+  - E2E 속도 (전처리/후처리 포함): 49.42 FPS
+  - 순수 GPU 연산 속도 (논문 기재용): 61.39 FPS
+
+
+[⏱️ 속도 측정] 3. Proposed Model 모델의 벤치마크를 시작합니다...
+  -> GPU 웜업 중 (10장)...
+  -> 속도 측정 중 (1000장)...
+ [3. Proposed Model 속도 측정 완료]
+  - E2E 속도 (전처리/후처리 포함): 51.35 FPS
+  - 순수 GPU 연산 속도 (논문 기재용): 64.07 FPS
+
+[⏱️ 속도 측정] 5. Proposed plus Model 모델의 벤치마크를 시작합니다...
+  -> GPU 웜업 중 (10장)...
+  -> 속도 측정 중 (1000장)...
+ [5. Proposed plus Model 속도 측정 완료]
+  - E2E 속도 (전처리/후처리 포함): 51.97 FPS
+  - 순수 GPU 연산 속도 (논문 기재용): 64.96 FPS
+
+
+ fps 측정 완료.
+
+ baseline_path 
+
+Ultralytics 8.4.70 🚀 Python-3.9.25 torch-2.2.2+cu121 CUDA:0 (NVIDIA GeForce RTX 3090, 24126MiB)
+Model summary (fused): 73 layers, 3,007,208 parameters, 0 gradients, 8.1 GFLOPs
+val: Fast image access ✅ (ping: 0.0±0.0 ms, read: 2897.2±719.5 MB/s, size: 771.8 KB)
+val: Scanning /workspace/wavelet/data/labels/val.cache... 18155 images, 0 backgrounds, 0 corrupt: 100% ━━━━━━━━━━━━ 18155/18155 1.1Git/s 0.0s
+                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100% ━━━━━━━━━━━━ 1135/1135 9.8it/s 1:56
+                   all      18155     225334      0.665      0.529      0.563      0.385
+                   car      17902     156093       0.74      0.758       0.78      0.545
+             small_bus        601        644      0.646      0.449      0.463      0.374
+             large_bus       5902       9000       0.79      0.707      0.765      0.566
+                 truck      10997      24094       0.74      0.593      0.662      0.457
+               trailer        100        106      0.377      0.255      0.266      0.233
+    motorcycle_bicycle       3307       4103      0.758      0.487      0.538      0.303
+            pedestrian       8340      31294      0.605      0.452       0.47      0.216
+Speed: 0.6ms preprocess, 0.9ms inference, 0.0ms loss, 1.1ms postprocess per image
+Results saved to /workspace/wavelet/runs/detect/val-29
+Precision: 0.6651795885637378
+Recall: 0.5285198042020446
+mAP@50: 0.563388738790809
+mAP@50-95: 0.38470312849485877
+
+ yolo11n_path 
+
+Ultralytics 8.4.70 🚀 Python-3.9.25 torch-2.2.2+cu121 CUDA:0 (NVIDIA GeForce RTX 3090, 24126MiB)
+YOLO11n summary (fused): 101 layers, 2,583,712 parameters, 0 gradients, 6.3 GFLOPs
+val: Fast image access ✅ (ping: 0.0±0.0 ms, read: 2609.9±534.3 MB/s, size: 655.4 KB)
+val: Scanning /workspace/wavelet/data/labels/val.cache... 18155 images, 0 backgrounds, 0 corrupt: 100% ━━━━━━━━━━━━ 18155/18155 2.1Git/s 0.0s
+                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100% ━━━━━━━━━━━━ 1135/1135 9.3it/s 2:02
+                   all      18155     225334      0.682      0.528      0.568      0.391
+                   car      17902     156093      0.757      0.744      0.778      0.547
+             small_bus        601        644      0.649      0.464      0.465      0.374
+             large_bus       5902       9000        0.8      0.702      0.766      0.573
+                 truck      10997      24094      0.748      0.578      0.662      0.461
+               trailer        100        106      0.395      0.311      0.298      0.258
+    motorcycle_bicycle       3307       4103      0.785      0.454       0.53      0.303
+            pedestrian       8340      31294       0.64       0.44      0.479      0.224
+Speed: 0.6ms preprocess, 1.2ms inference, 0.0ms loss, 1.1ms postprocess per image
+Results saved to /workspace/wavelet/runs/detect/val-30
+Precision: 0.6820212709207782
+Recall: 0.5275376009094125
+mAP@50: 0.5681422493379129
+mAP@50-95: 0.3913915628293205
+
+ sota_path 
+
+Ultralytics 8.4.70 🚀 Python-3.9.25 torch-2.2.2+cu121 CUDA:0 (NVIDIA GeForce RTX 3090, 24126MiB)
+YOLOTLP summary (fused): 117 layers, 1,905,112 parameters, 0 gradients, 9.2 GFLOPs
+val: Fast image access ✅ (ping: 0.0±0.0 ms, read: 2319.4±727.3 MB/s, size: 646.1 KB)
+val: Scanning /workspace/wavelet/data/labels/val.cache... 18155 images, 0 backgrounds, 0 corrupt: 100% ━━━━━━━━━━━━ 18155/18155 1.8Git/s 0.0s
+                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100% ━━━━━━━━━━━━ 1135/1135 8.8it/s 2:09
+                   all      18155     225334      0.663      0.497      0.552      0.383
+                   car      17902     156093      0.757       0.76        0.8      0.575
+             small_bus        601        644      0.603      0.309      0.344      0.289
+             large_bus       5902       9000      0.818      0.685      0.768      0.578
+                 truck      10997      24094      0.714      0.599      0.666      0.469
+               trailer        100        106      0.354      0.198      0.231      0.194
+    motorcycle_bicycle       3307       4103      0.761      0.455       0.53      0.316
+            pedestrian       8340      31294      0.637      0.475      0.524      0.256
+Speed: 0.6ms preprocess, 1.4ms inference, 0.0ms loss, 1.2ms postprocess per image
+Results saved to /workspace/wavelet/runs/detect/val-31
+Precision: 0.6634771886956361
+Recall: 0.4973617820392836
+mAP@50: 0.5520138876819115
+mAP@50-95: 0.3825581608393717
+
+ proposed_path 
+
+Ultralytics 8.4.70 🚀 Python-3.9.25 torch-2.2.2+cu121 CUDA:0 (NVIDIA GeForce RTX 3090, 24126MiB)
+YOLO_wavelet summary (fused): 103 layers, 2,968,272 parameters, 0 gradients, 12.2 GFLOPs
+val: Fast image access ✅ (ping: 0.0±0.0 ms, read: 2443.6±356.1 MB/s, size: 546.2 KB)
+val: Scanning /workspace/wavelet/data/labels/val.cache... 18155 images, 0 backgrounds, 0 corrupt: 100% ━━━━━━━━━━━━ 18155/18155 2.1Git/s 0.0s
+                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100% ━━━━━━━━━━━━ 1135/1135 8.7it/s 2:10
+                   all      18155     225334       0.68      0.546      0.595      0.416
+                   car      17902     156093      0.774      0.772      0.814      0.591
+             small_bus        601        644      0.669       0.36      0.409      0.341
+             large_bus       5902       9000      0.813       0.72      0.795      0.603
+                 truck      10997      24094      0.731      0.645      0.706      0.505
+               trailer        100        106      0.344      0.283      0.287      0.236
+    motorcycle_bicycle       3307       4103      0.759      0.514      0.575      0.344
+            pedestrian       8340      31294       0.67      0.528      0.577       0.29
+Speed: 0.6ms preprocess, 1.3ms inference, 0.0ms loss, 1.3ms postprocess per image
+Results saved to /workspace/wavelet/runs/detect/val-32
+Precision: 0.68005484258218
+Recall: 0.5459226416895017
+mAP@50: 0.5947722347957131
+mAP@50-95: 0.41579917753700896
+
+ 구도별 학습 모델 
+
+Ultralytics 8.4.70 🚀 Python-3.9.25 torch-2.2.2+cu121 CUDA:0 (NVIDIA GeForce RTX 3090, 24126MiB)
+YOLO_wavelet summary (fused): 103 layers, 2,968,272 parameters, 0 gradients, 12.2 GFLOPs
+val: Fast image access ✅ (ping: 0.0±0.0 ms, read: 2210.9±534.1 MB/s, size: 710.3 KB)
+val: Scanning /workspace/wavelet/data/labels/val.cache... 18155 images, 0 backgrounds, 0 corrupt: 100% ━━━━━━━━━━━━ 18155/18155 1.7Git/s 0.0s
+                 Class     Images  Instances      Box(P          R      mAP50  mAP50-95): 100% ━━━━━━━━━━━━ 1135/1135 8.7it/s 2:11
+                   all      18155     225334      0.692      0.534       0.59      0.412
+                   car      17902     156093      0.779      0.767      0.813      0.588
+             small_bus        601        644       0.67      0.366      0.392      0.328
+             large_bus       5902       9000      0.815      0.717      0.796      0.608
+                 truck      10997      24094       0.73      0.637      0.704      0.501
+               trailer        100        106      0.419      0.236      0.284      0.239
+    motorcycle_bicycle       3307       4103       0.75      0.508       0.57      0.338
+            pedestrian       8340      31294      0.681      0.503      0.568      0.285
+Speed: 0.6ms preprocess, 1.3ms inference, 0.0ms loss, 1.3ms postprocess per image
+Results saved to /workspace/wavelet/runs/detect/val-33
+Precision: 0.6921747532404526
+Recall: 0.5335401176162547
+mAP@50: 0.5895359963938518
+mAP@50-95: 0.4123806820855796

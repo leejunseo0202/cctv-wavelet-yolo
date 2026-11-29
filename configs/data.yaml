@@ -1,0 +1,16 @@
+# AI Hub "교통문제 해결을 위한 CCTV 교통 영상(시내도로)" -> YOLO format
+# Generate images/ and labels/ with scripts/prepare_dataset.py, then set `path`.
+path: ../data            # dataset root (relative to this file or absolute)
+train: images/train
+val: images/val
+
+nc: 8
+names:
+  0: car
+  1: small_bus
+  2: large_bus
+  3: truck
+  4: trailer
+  5: motorcycle_bicycle
+  6: pedestrian
+  7: unclassified

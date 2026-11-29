@@ -1,0 +1,63 @@
+# Proposed: 4-scale (P2-P5) YOLOv8n-style detector with a region-restricted wavelet branch at P2 and P3.
+
+nc: 8
+scales:
+  n: [1.0, 1.0, 1024]
+
+backbone:
+  - [-1, 1, Conv, [16, 3, 2]]                      # 0 (P1/2)
+  
+  # ---------- [P2: 초소형 객체 영역 + Wavelet] ----------
+  - [-1, 1, Conv, [32, 3, 2]]                      # 1 (P2/4)
+  - [-1, 1, C2f, [32, True]]                       # 2 (P2 Base)
+  - [1, 1, WTCBlock, [32]]                         # 3 (P2 Wavelet)
+  - [[2, 3], 1, Concat, [1]]                       # 4 (Concat P2 Base & Wavelet)
+  - [-1, 1, WaveletFusionBlock, []]                # 5 (Apply Wavelet Mask)
+  - [-1, 1, Conv, [32, 1, 1]]                      # 6 (Compress) -> MERGED P2 (32ch)
+
+  # ---------- [P3: 소형 객체 영역 + Wavelet] ----------
+  - [-1, 1, Conv, [64, 3, 2]]                      # 7 (P3/8)
+  - [-1, 1, C2f, [64, True]]                       # 8 (P3 Base)
+  - [7, 1, WTCBlock, [64]]                         # 9 (P3 Wavelet, takes from Layer 7)
+  - [[8, 9], 1, Concat, [1]]                       # 10 (Concat P3 Base & Wavelet)
+  - [-1, 1, WaveletFusionBlock, []]                # 11 (Apply Wavelet Mask)
+  - [-1, 1, Conv, [64, 1, 1]]                      # 12 (Compress) -> MERGED P3 (64ch)
+
+  # ---------- [P4: 중형 객체 영역] ----------
+  - [-1, 1, Conv, [128, 3, 2]]                     # 13 (P4/16)
+  - [-1, 1, C2f, [128, True]]                      # 14 -> P4 (128ch)
+  
+  # ---------- [P5: 대형 객체 영역] ----------
+  - [-1, 1, Conv, [256, 3, 2]]                     # 15 (P5/32)
+  - [-1, 1, C2f, [256, True]]                      # 16
+  - [-1, 1, SPPF, [256, 5]]                        # 17 -> P5 (256ch)
+
+head:
+  # ---------- [하향식 융합 (Top-down)] ----------
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]     # 18 (P5 -> P4)
+  - [[18, 14], 1, Concat, [1]]                     # 19 (P5_up + P4 결합)
+  - [-1, 1, C2f, [128]]                            # 20
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]     # 21 (P4 -> P3)
+  - [[21, 12], 1, Concat, [1]]                     # 22 (P4_up + MERGED P3 결합)
+  - [-1, 1, C2f, [64]]                             # 23
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]     # 24 (P3 -> P2)
+  - [[24, 6], 1, Concat, [1]]                      # 25 (P3_up + MERGED P2 결합)
+  - [-1, 1, C2f, [32]]                             # 26 -> Detect 1 (초소형)
+
+  # ---------- [상향식 융합 (Bottom-up)] ----------
+  - [-1, 1, Conv, [32, 3, 2]]                      # 27 (P2 -> P3)
+  - [[27, 23], 1, Concat, [1]]                     # 28 (N2_down + P3_head 결합)
+  - [-1, 1, C2f, [64]]                             # 29 -> Detect 2 (소형)
+
+  - [-1, 1, Conv, [64, 3, 2]]                      # 30 (P3 -> P4)
+  - [[30, 20], 1, Concat, [1]]                     # 31 (N3_down + P4_head 결합)
+  - [-1, 1, C2f, [128]]                            # 32 -> Detect 3 (중형)
+
+  - [-1, 1, Conv, [128, 3, 2]]                     # 33 (P4 -> P5)
+  - [[33, 17], 1, Concat, [1]]                     # 34 (N4_down + P5 결합)
+  - [-1, 1, C2f, [256]]                            # 35 -> Detect 4 (대형)
+
+  # ---------- [최종 4-Scale 예측] ----------
+  - [[26, 29, 32, 35], 1, Detect, [nc]]            # 36 (Detect 1, 2, 3, 4 융합)

@@ -1,0 +1,194 @@
+# CCTV-Wavelet-YOLO
+
+**고정 시점 도로 CCTV에서 원거리 소형 객체를 잡기 위한 영역 제한 웨이블릿 YOLO**
+
+고정 CCTV 화면에서는 멀리 있는(=작은) 차량과 보행자가 화면 위쪽에 몰려 있습니다. 이 저장소는 이 위치 사전정보를 이용하는 경량 검출기를 다룹니다. YOLOv8n 계열 네트워크에 P2 검출 헤드를 추가하고, P2·P3 특징맵의 **상단 영역에만** Haar DWT 고주파(에지) 특징을 주입합니다.
+
+> 2026 봄학기 개별연구 "CSC: YOLO보다 빠르고 정확한 객체 인식 방법 설계"의 실험 코드를 정리한 저장소입니다. 논문화를 위한 후속 실험이 진행 중이며, 아래 [한계와 알려진 문제](#한계와-알려진-문제)를 꼭 함께 읽어 주세요.
+
+---
+
+## 방법
+
+<p align="center"><img src="docs/architecture.svg" width="760" alt="architecture"></p>
+
+1. **P2 헤드 추가 (4-scale detection).** P2/4(160×160)부터 P5/32까지 4개 스케일에서 검출합니다.
+2. **WTCBlock (영역 제한 웨이블릿 브랜치).** P2·P3 단계에서 동작합니다.
+   - 특징맵의 상단 `split_ratio` 비율(기본 0.4)만 잘라 1-level Haar DWT를 적용합니다.
+   - 고주파 서브밴드(LH, HL, HH)를 3×3 Conv로 `C` 채널로 압축하고, 2× 업샘플합니다.
+   - 위→아래로 1→0이 되는 선형 램프 마스크를 곱합니다. split 아래 영역은 0으로 채웁니다.
+3. **Fusion.** 원래 C2f 특징과 웨이블릿 특징을 concat한 뒤 1×1 Conv로 압축합니다.
+4. **Scene-adaptive split ratio (선택).** 카메라마다 학습 라벨에서 소형 객체(긴 변 ≤ 40px) 하단 y좌표의 95 퍼센타일을 구해 split ratio로 씁니다(`configs/scene_priors.json`, 67개 카메라, 0.063–0.715, 중앙값 0.201).
+
+핵심 코드는 [`wavelet_yolo/modules.py`](wavelet_yolo/modules.py)이고, 네트워크 정의는 [`configs/yolov8n-p2-wavelet.yaml`](configs/yolov8n-p2-wavelet.yaml)입니다.
+
+---
+
+## 결과 (개별연구 시점)
+
+**데이터:** AI Hub「교통문제 해결을 위한 CCTV 교통 영상(시내도로)」. 학습 145,410장, 검증 18,155장(225,334 객체), 8 클래스.
+**환경:** RTX 3090, PyTorch 2.2.2 + CUDA 12.1, Ultralytics 8.4.70, imgsz 640, 50 epoch.
+
+| 모델 | Params | GFLOPs | P | R | mAP50 | mAP50-95 | GPU FPS | E2E FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n | 3.01M | 8.1 | 0.665 | 0.529 | 0.563 | 0.385 | **92.5** | **67.7** |
+| YOLO11n | 2.58M | 6.3 | 0.682 | 0.528 | 0.568 | 0.391 | 67.0 | 53.0 |
+| YOLO-TLP | 1.91M | 9.2 | 0.663 | 0.497 | 0.552 | 0.383 | 61.4 | 49.4 |
+| **Proposed** (ratio 0.4) | 2.97M | 12.2 | 0.680 | **0.546** | **0.595** | **0.416** | 64.1 | 51.4 |
+| Proposed, "scene-adaptive" run ※ | 2.97M | 12.2 | **0.692** | 0.534 | 0.590 | 0.412 | 65.0 | 52.0 |
+
+FPS는 FP16, batch 1, 검증 이미지 1,000장 기준입니다. GPU FPS는 forward만, E2E는 전처리·forward·NMS를 포함합니다. 원본 로그는 [`results/eval_log_2026-07.txt`](results/eval_log_2026-07.txt), epoch별 학습 곡선은 [`results/runs/`](results/runs)에 있습니다.
+
+※ 이 실행은 실제로는 scene-adaptive가 적용되지 않았습니다(아래 [알려진 문제](#한계와-알려진-문제) 2번).
+
+**클래스별 mAP50-95**
+
+| 모델 | car | small_bus | large_bus | truck | trailer | moto/bike | pedestrian |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n | 0.545 | 0.374 | 0.566 | 0.457 | 0.233 | 0.303 | 0.216 |
+| YOLO11n | 0.547 | 0.374 | 0.573 | 0.461 | 0.258 | 0.303 | 0.224 |
+| YOLO-TLP | 0.575 | 0.289 | 0.578 | 0.469 | 0.194 | 0.316 | 0.256 |
+| Proposed | **0.591** | 0.341 | **0.603** | **0.505** | 0.236 | **0.344** | **0.290** |
+
+**객체 크기별 recall** (긴 변 기준 px, IoU ≥ 0.5, class-agnostic, conf 0.25). [`results/pixel_accuracy_data.csv`](results/pixel_accuracy_data.csv)
+
+| 크기(px) | 0–10 | 10–20 | 20–30 | 30–40 | 40–50 | 50–60 | 100+ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLOv8n | 0.0 | 21.0 | 48.0 | 60.8 | 68.8 | 71.4 | **82.2** |
+| YOLO-TLP | 0.1 | 20.8 | 48.6 | 62.1 | 69.2 | 70.7 | 80.6 |
+| Proposed | **1.0** | **27.9** | **54.8** | **66.8** | **73.0** | **73.6** | 81.0 |
+
+<p align="center"><img src="results/figures/pixel_accuracy_plot.png" width="560" alt="recall by size"></p>
+
+요약하면 다음과 같습니다.
+- 소형 객체(10–50px)와 보행자에서 개선 폭이 큽니다.
+- 대신 FLOPs가 YOLOv8n의 1.5배이고 GPU FPS는 약 31% 낮습니다. "YOLOv8n보다 빠르다"는 주장은 성립하지 않고, 속도 우위는 YOLO-TLP 대비로만 있습니다.
+
+---
+
+## 한계와 알려진 문제
+
+논문으로 발전시키기 전에 아래 문제를 해결하거나 명시해야 합니다.
+
+1. **평가 코드와 학습 코드의 채널 순서가 다릅니다.**
+   - 학습 스크립트는 DWT 서브밴드 `(B, C, 3, H, W)`를 그대로 `view(B, 3C, H, W)`했습니다.
+   - mAP·FPS 평가 스크립트(`inference.py`)는 먼저 `permute(0, 2, 1, 3, 4)`를 했습니다.
+   - 체크포인트가 `__main__.WTCBlock`으로 pickle돼 있어서, 위 표의 Proposed mAP는 학습과 **다른** 채널 순서로 측정됐을 가능성이 큽니다.
+   - 그런데도 학습 중 마지막 검증값(mAP50-95 0.4145)과 거의 같습니다. 웨이블릿 브랜치의 기여가 작다는 신호일 수 있습니다.
+   - 이 저장소는 학습 순서를 기본으로 씁니다. `scripts/evaluate.py --legacy-channel-order`로 원래 평가 방식도 재현할 수 있습니다.
+2. **"scene-adaptive" 학습은 실제로 동작하지 않았습니다.** 원래 코드(Ultralytics 8.4.70)에는 두 가지 문제가 있었습니다.
+   - `on_train_batch_start` 콜백에서 `trainer.batch`를 읽었는데, 이 속성은 존재하지 않습니다. 그래서 예외가 났고 ratio가 항상 0.4로 남았습니다.
+   - 덮어쓴 `build_dataloader` 메서드는 trainer가 호출하지 않습니다(실제로는 `get_dataloader`를 씁니다). 그래서 카메라별 배치도 만들어지지 않았습니다.
+   - 결과적으로 표의 scene-adaptive 실행은 "COCO 가중치 일부 전이 + ratio 0.4 고정"입니다. 이 저장소의 [`wavelet_yolo/scene.py`](wavelet_yolo/scene.py)는 `get_dataloader`/`preprocess_batch`/validator를 후킹하도록 고쳤습니다. **아직 GPU에서 재학습해 검증하지는 않았습니다.**
+3. **P2 헤드와 웨이블릿의 효과가 분리되지 않았습니다.** Proposed는 P2 헤드와 웨이블릿 브랜치를 함께 추가했습니다. 백본의 C2f 반복 수도 YOLOv8n(1-2-2-1)과 달리 모두 1입니다. 웨이블릿만 뺀 [`configs/yolov8n-p2.yaml`](configs/yolov8n-p2.yaml) ablation이 필요합니다.
+4. **학습 조건이 모델마다 다릅니다.**
+   - YOLOv8n·YOLO11n은 COCO 사전학습에서 시작했고, Proposed(ratio 0.4)는 scratch 학습입니다.
+   - batch는 64와 32가 섞여 있습니다.
+   - YOLOv8n은 `epochs=100`으로 시작해 약 50 epoch에서 멈췄습니다. 그래서 LR이 충분히 감쇠되지 않았습니다(마지막 lr 0.0154, 다른 모델은 0.0009). baseline이 불리했을 수 있습니다.
+   - 모든 실험이 seed 하나로만 돌았습니다.
+5. **Mosaic 증강이 위치 사전정보와 충돌합니다.** mosaic 이미지의 상단 40%는 원본 장면의 원경이 아닙니다. 그래서 위치 prior는 mosaic이 꺼지는 마지막 10 epoch에만 의미가 있습니다. 반대로 mosaic을 아예 끄면(`proposed_scene_adaptive_no_mosaic.csv`, 40 epoch에 중단) mAP50-95가 0.298로 크게 떨어졌습니다.
+6. **같은 카메라가 학습과 검증에 모두 들어 있습니다.** AI Hub 기본 Training/Validation 분할은 카메라를 공유합니다. 처음 보는 카메라에 대한 일반화는 아직 검증하지 않았습니다.
+7. **연산량 절감이 크지 않습니다.** split 아래쪽은 0으로 채울 뿐입니다. 뒤따르는 concat과 1×1 Conv는 전체 해상도에서 수행되므로 실제 연산 절감은 크지 않습니다.
+
+---
+
+## 저장소 구조
+
+```
+CCTV-Wavelet-YOLO/
+├── wavelet_yolo/            # 패키지: import 시 Ultralytics에 커스텀 레이어 등록
+│   ├── modules.py           #   WTCBlock, WaveletFusionBlock, split ratio / channel order 설정
+│   └── scene.py             #   카메라별 배치 샘플러, scene-adaptive trainer / validator
+├── configs/
+│   ├── data.yaml            # 데이터셋 설정 (path 수정 필요)
+│   ├── yolov8n-p2-wavelet.yaml  # 제안 모델
+│   ├── yolov8n-p2.yaml      # ablation: 웨이블릿 제거
+│   └── scene_priors.json    # 카메라별 split ratio
+├── scripts/
+│   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨
+│   ├── compute_scene_priors.py
+│   ├── train.py             # baseline / proposed / ablation 학습
+│   ├── evaluate.py          # mAP 평가
+│   ├── benchmark_fps.py     # FPS 측정
+│   ├── size_recall.py       # 크기별 recall
+│   └── infer_video.py       # 영상 추론 + FPS 오버레이
+├── results/                 # 개별연구 시점의 결과 (로그, 학습 곡선, 그림)
+├── docs/
+└── legacy/v1_mask_fusion/   # 초기 버전(카메라별 마스크 텐서 융합), 참고용
+```
+
+---
+
+## 설치
+
+```bash
+conda create -n wavelet-yolo python=3.9 -y
+conda activate wavelet-yolo
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements.txt
+```
+
+## 데이터 준비
+
+1. [AI Hub](https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=165)에서 "교통문제 해결을 위한 CCTV 교통 영상(시내도로)"의 이미지와 바운딩박스 라벨을 받습니다. AI Hub 이용약관에 따라 데이터는 이 저장소에 포함하지 않습니다.
+2. YOLO 형식으로 변환합니다. 파일명 앞에 카메라 ID가 붙습니다(`BC1000101_xxx.jpg`).
+   ```bash
+   python scripts/prepare_dataset.py --images "<이미지 폴더>" --labels "<라벨 JSON 폴더>" --out data
+   ```
+3. `configs/data.yaml`의 `path`를 수정합니다.
+4. (선택) scene prior를 다시 계산합니다.
+   ```bash
+   python scripts/compute_scene_priors.py --labels data/labels/train --out configs/scene_priors.json
+   ```
+
+## 사용법
+
+모든 명령은 저장소 루트에서 실행합니다.
+
+```bash
+# Baseline
+python scripts/train.py --model yolov8n.pt --name yolov8n --batch 64
+python scripts/train.py --model yolo11n.pt --name yolo11n --batch 64
+
+# 제안 모델 (ratio 0.4 고정, 표의 Proposed와 같은 설정)
+python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed
+
+# Ablation: 웨이블릿 제거
+python scripts/train.py --model configs/yolov8n-p2.yaml --name p2_only
+
+# Scene-adaptive
+python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_scene \
+    --scene-priors configs/scene_priors.json --no-mosaic
+
+# 평가
+python scripts/evaluate.py --weights runs/proposed/weights/best.pt runs/yolov8n/weights/best.pt
+python scripts/evaluate.py --weights runs/proposed/weights/best.pt --legacy-channel-order   # 원래 평가 방식
+python scripts/benchmark_fps.py --weights runs/proposed/weights/best.pt --source data/images/val
+python scripts/size_recall.py --weights yolov8n=runs/yolov8n/weights/best.pt proposed=runs/proposed/weights/best.pt
+```
+
+개별연구 때 학습한 체크포인트(`__main__.WTCBlock`으로 저장됨)도 `import wavelet_yolo`만 하면 그대로 불러올 수 있습니다.
+
+비교 모델 YOLO-TLP는 공개 구현을 그대로 사용했으며, 이 저장소에는 포함하지 않았습니다.
+
+---
+
+## 논문화 로드맵
+
+- [ ] 원래 체크포인트를 채널 순서 두 가지(train / legacy)로 재평가해 웨이블릿 브랜치의 기여도 확인
+- [ ] Ablation: YOLOv8n → +P2 → +웨이블릿(전체 영역) → +상단 제한·램프 → +scene-adaptive
+- [ ] 동일 조건(사전학습 여부, batch, epoch, LR 스케줄)으로 baseline 재학습, seed 3개 이상의 평균±표준편차
+- [ ] 카메라 단위 hold-out 분할로 미지 카메라 일반화 평가, 외부 데이터셋(예: UA-DETRAC) 추가
+- [ ] Mosaic과 위치 prior의 충돌 해결 (scene-aware mosaic 등)
+- [ ] 실제로 연산을 줄이는 구조(하단 영역 skip)로 속도 개선
+- [ ] COCO 기준 AP_small / AP_medium 보고
+
+## Acknowledgements
+
+- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (AGPL-3.0)
+- [pytorch_wavelets](https://github.com/fbcotter/pytorch_wavelets)
+- AI Hub「교통문제 해결을 위한 CCTV 교통 영상(시내도로)」 데이터셋
+
+## License
+
+Ultralytics(AGPL-3.0)에 의존하므로, 공개 시 AGPL-3.0 라이선스를 권장합니다. (라이선스 파일 미정)
