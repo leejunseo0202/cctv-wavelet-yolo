@@ -1,0 +1,12 @@
+# Phase 0.5 / H1: how long to train. One long run; read the tune-val curve in
+# runs/sweeps/H1_epochs/e80/results.csv and pick 30 / 50 / 80 epochs where it plateaus.
+# Then write the chosen value into configs/recipe.yaml (epochs) and into `common` of H2/H3.
+name: H1_epochs
+model: configs/yolov8n-p2.yaml
+data: data/splits/data_tune.yaml
+eval_split: val
+recipe: configs/recipe.yaml
+common: {seed: 0}
+runs:
+  - name: e80
+    set: {epochs: 80}

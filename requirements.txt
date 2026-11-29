@@ -8,3 +8,4 @@ numpy
 pandas
 matplotlib
 tqdm
+pycocotools            # AP_small / AP_medium / AP_large (wavelet_yolo/coco_eval.py)

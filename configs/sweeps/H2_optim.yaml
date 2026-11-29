@@ -1,0 +1,21 @@
+# Phase 0.5 / H2: optimizer, learning rate, batch size (epochs fixed from H1).
+# Afterwards copy the best optimizer / lr0 / batch into configs/recipe.yaml.
+name: H2_optim
+model: configs/yolov8n-p2.yaml
+data: data/splits/data_tune.yaml
+eval_split: val
+recipe: configs/recipe.yaml
+common: {epochs: 30, seed: 0}   # <- set epochs from H1
+runs:
+  - name: auto              # course-project setting (Ultralytics chooses)
+    set: {optimizer: auto}
+  - name: sgd_0.01
+    set: {optimizer: SGD, lr0: 0.01}
+  - name: sgd_0.02
+    set: {optimizer: SGD, lr0: 0.02}
+  - name: adamw_0.001
+    set: {optimizer: AdamW, lr0: 0.001}
+  - name: adamw_0.002
+    set: {optimizer: AdamW, lr0: 0.002}
+  - name: sgd_0.01_b64
+    set: {optimizer: SGD, lr0: 0.01, batch: 64}

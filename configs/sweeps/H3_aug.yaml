@@ -1,0 +1,20 @@
+# Phase 0.5 / H3: augmentation (optimizer / lr / batch already fixed in configs/recipe.yaml from H2).
+# Mosaic moves far objects away from the top of the frame, which matters for the position prior,
+# so it is tuned explicitly here for the neutral P2 model.
+name: H3_aug
+model: configs/yolov8n-p2.yaml
+data: data/splits/data_tune.yaml
+eval_split: val
+recipe: configs/recipe.yaml
+common: {epochs: 30, seed: 0}   # <- set epochs from H1
+runs:
+  - name: mosaic1_close10   # current default
+    set: {mosaic: 1.0, close_mosaic: 10}
+  - name: mosaic1_close20
+    set: {mosaic: 1.0, close_mosaic: 20}
+  - name: mosaic0.5
+    set: {mosaic: 0.5, close_mosaic: 10}
+  - name: mosaic0
+    set: {mosaic: 0.0, close_mosaic: 0}
+  - name: mosaic1_scale0.25
+    set: {mosaic: 1.0, close_mosaic: 10, scale: 0.25}

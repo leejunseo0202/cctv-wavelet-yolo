@@ -1,4 +1,4 @@
-"""Phase 0 (E0-5, E0-6): screening subset and camera hold-out split.
+"""Phase 0 (E0-5, E0-6) / Phase 0.5 (T10): screening subset, camera hold-out and S-tune splits.
 
 Writes image lists and Ultralytics data yamls to <out>/ (absolute paths):
 
@@ -11,6 +11,14 @@ Writes image lists and Ultralytics data yamls to <out>/ (absolute paths):
       val images). Cameras are stratified by type prefix (BC / SC ...) and by
       small-object ratio. The chosen cameras are stored in --cameras-json; if
       that file exists it is reused, so the split is reproducible.
+
+  tune_{train,val}.txt + data_tune.yaml                       (S-tune)
+      For hyper-parameter and method-parameter selection only. Per camera,
+      --tune-frac of its *dates* in the training split become tune-val; the
+      remaining training images (every k-th frame, as for the subset) are
+      tune-train. Cameras with a single date stay entirely in tune-train.
+      The official validation split is never used for selection. The chosen
+      dates are stored in --tune-json and reused if it exists.
 
 A statistics table is written to <stats>.
 
@@ -74,6 +82,22 @@ def choose_holdout(entries, frac, seed):
     return sorted(chosen)
 
 
+def choose_tune_dates(train, frac, seed):
+    """camera -> sorted list of dates held out for tune-val."""
+    dates = defaultdict(set)
+    for e in train:
+        dates[e.camera].add(e.date)
+    rng = random.Random(seed)
+    out = {}
+    for cam in sorted(dates):
+        ds = sorted(dates[cam])
+        if len(ds) < 2:
+            continue
+        n = max(1, round(frac * len(ds)))
+        out[cam] = sorted(rng.sample(ds, min(n, len(ds) - 1)))
+    return out
+
+
 def summarize(name, entries):
     cams = {e.camera for e in entries}
     n_obj = sum(e.n_obj for e in entries)
@@ -124,6 +148,27 @@ def main(args):
         **{s: os.path.join(args.out, f"holdout_{s}.txt") for s in ("train", "val", "test")},
     )
 
+    # S-tune (T10)
+    if os.path.exists(args.tune_json):
+        with open(args.tune_json, encoding="utf-8") as f:
+            tune_dates = json.load(f)["tune_dates"]
+        print(f"reusing tune-val dates of {len(tune_dates)} cameras from {args.tune_json}")
+    else:
+        tune_dates = choose_tune_dates(train, args.tune_frac, args.seed)
+        os.makedirs(os.path.dirname(args.tune_json) or ".", exist_ok=True)
+        with open(args.tune_json, "w", encoding="utf-8") as f:
+            json.dump({"tune_dates": tune_dates, "tune_frac": args.tune_frac, "seed": args.seed}, f, indent=2)
+        print(f"chose tune-val dates for {len(tune_dates)} cameras -> {args.tune_json}")
+    held = {(c, d) for c, ds in tune_dates.items() for d in ds}
+    t_val = [e for e in train if (e.camera, e.date) in held]
+    t_train = make_subset([e for e in train if (e.camera, e.date) not in held], args.subset_frac)
+    for name, lst in (("train", t_train), ("val", t_val)):
+        write_list(os.path.join(args.out, f"tune_{name}.txt"), lst)
+    write_yaml(
+        os.path.join(args.out, "data_tune.yaml"), args.data_root, names,
+        **{s: os.path.join(args.out, f"tune_{s}.txt") for s in ("train", "val")},
+    )
+
     table = [
         f"# Splits (small = longest side <= {args.small_px:g}px on 1920x1080)",
         "",
@@ -135,6 +180,8 @@ def main(args):
         summarize("holdout train", h_train),
         summarize("holdout val", h_val),
         summarize("holdout test (unseen cameras)", h_test),
+        summarize("tune train (S-tune)", t_train),
+        summarize("tune val (S-tune, held-out dates)", t_val),
         "",
         f"hold-out cameras ({len(holdout)}): {', '.join(holdout)}",
     ]
@@ -154,5 +201,7 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--small-px", type=float, default=DEFAULT_SMALL_PX)
     p.add_argument("--cameras-json", default="configs/splits/holdout_cameras.json")
+    p.add_argument("--tune-frac", type=float, default=0.1, help="fraction of each camera's dates for tune-val")
+    p.add_argument("--tune-json", default="configs/splits/tune_dates.json")
     p.add_argument("--stats", default="results/phase0/splits.md")
     main(p.parse_args())

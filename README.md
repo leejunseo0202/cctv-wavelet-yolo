@@ -99,19 +99,23 @@ CCTV-Wavelet-YOLO/
 ├── wavelet_yolo/            # 패키지: import 시 Ultralytics에 커스텀 레이어 등록
 │   ├── modules.py           #   WTCBlock, WaveletFusionBlock, split ratio / channel order / ramp 설정
 │   ├── scene.py             #   카메라별 배치 샘플러, scene-adaptive trainer / validator
-│   └── dataset_index.py     #   파일명(카메라·날짜·프레임)과 라벨 통계
+│   ├── dataset_index.py     #   파일명(카메라·날짜·프레임)과 라벨 통계
+│   └── coco_eval.py         #   COCO 방식 AP_small/medium/large 평가
 ├── configs/
 │   ├── data.yaml            # 클래스 정의 템플릿 (실제 경로는 서버에서 data/data.yaml로 생성)
 │   ├── yolov8n-p2-wavelet.yaml  # 제안 모델
 │   ├── yolov8n-p2.yaml      # ablation: 웨이블릿 제거
 │   ├── scene_priors.json    # 카메라별 split ratio
+│   ├── recipe.yaml          # 모든 모델이 공유하는 학습 레시피 (Phase 0.5에서 확정)
+│   ├── sweeps/              # Phase 0.5 단계별 탐색 설정 (H1~H4)
 │   └── splits/              # 카메라 hold-out 분할 정의 (서버에서 생성 후 커밋)
 ├── scripts/
 │   ├── setup_server.sh      # GPU 서버 초기 설정 (패키지, 데이터 변환, data.yaml, 분할)
 │   ├── run_phase0.sh        # Phase 0 실험 일괄 실행
 │   ├── prepare_dataset.py   # AI Hub JSON → YOLO 라벨
 │   ├── compute_scene_priors.py
-│   ├── make_splits.py       # screening subset, 카메라 hold-out 분할
+│   ├── make_splits.py       # screening subset, 카메라 hold-out, 튜닝용(S-tune) 분할
+│   ├── sweep.py             # 학습 설정 격자 탐색 + S-tune 평가 (Phase 0.5)
 │   ├── scene_heatmaps.py    # 카메라별 2D 소형 객체 히트맵, 가로 split과 비교
 │   ├── check_views.py       # 카메라별 날짜 간 화각 변화(PTZ) 점검
 │   ├── phase0_probe.py      # 학습된 모델의 웨이블릿 의존도 점검 (재학습 없음)
@@ -179,6 +183,29 @@ CCTV-Wavelet-YOLO/
 | E0-6 | `make_splits.py` | 카메라 hold-out 분할과 통계 | `results/phase0/splits.md`, `configs/splits/holdout_cameras.json` |
 
 `outputs/`(히트맵 오버레이, 화각 비교 시트)에는 데이터셋 이미지가 들어가므로 커밋하지 않습니다.
+
+## Phase 0.5: 공통 학습 레시피 튜닝
+
+모든 모델(baseline, ablation, 제안 모델)이 함께 쓸 학습 설정 하나를 정하는 단계입니다. 결과는 `configs/recipe.yaml`에 고정합니다.
+
+- **튜닝 모델:** YOLOv8n-P2를 기준으로 튜닝합니다. 제안 모델과 구조가 비슷하면서 웨이블릿이 없어서 중립적입니다.
+- **선택 기준:** 튜닝 전용 분할 **S-tune**(`data/splits/data_tune.yaml`)의 mAP50-95와 AP_small입니다.
+  - S-tune의 검증 세트는 학습 데이터 안에서 카메라별 일부 날짜를 떼어 만듭니다.
+  - 공식 Validation과 hold-out test는 최종 보고에만 씁니다.
+
+```bash
+python scripts/sweep.py configs/sweeps/H1_epochs.yaml --device 0   # 학습 길이 (80 epoch 곡선)
+python scripts/sweep.py configs/sweeps/H2_optim.yaml  --device 0   # 옵티마이저·학습률·batch
+python scripts/sweep.py configs/sweeps/H3_aug.yaml    --device 0   # 증강 (mosaic 등)
+python scripts/sweep.py configs/sweeps/H4_confirm.yaml --device 0  # 상위 2개 설정 확인
+```
+
+- 단계마다 결과표가 `results/sweeps/<단계>.md`에 생깁니다. 최적값을 `configs/recipe.yaml`에 옮긴 뒤 다음 단계로 넘어갑니다.
+- 끝나면 `v0.2.0` 태그를 붙이고, 이후에는 레시피를 바꾸지 않습니다.
+- **중단돼도 괜찮습니다.** 같은 명령을 다시 실행하면 끝난 실행은 건너뛰고, 중단된 실행은 `last.pt`에서 이어서 학습합니다.
+- **GPU가 여러 장이면** `--only <run 이름>`으로 실행을 나눠 각 GPU에서 따로 돌립니다.
+- `scripts/train.py`는 `--recipe`와 `--set key=value`를 받습니다. 우선순위는 기본값 < 레시피 < 명시한 인자 < `--set`입니다.
+- AP_small/medium/large는 [`wavelet_yolo/coco_eval.py`](wavelet_yolo/coco_eval.py)가 pycocotools로 계산합니다. 크기 구간은 원본 1920×1080 픽셀 기준입니다.
 
 ## 사용법
 

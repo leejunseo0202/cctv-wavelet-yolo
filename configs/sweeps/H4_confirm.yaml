@@ -1,0 +1,19 @@
+# Phase 0.5 / H4: confirm the top-2 recipes from H2+H3 before freezing configs/recipe.yaml.
+#   * extra seeds on the tuning model (YOLOv8n-P2)
+#   * one run each for YOLOv8n (scratch) and the proposed model, to make sure the recipe
+#     does not favour one architecture.
+# Fill `set` of recipe A / B with the winners (only the keys that differ from configs/recipe.yaml).
+name: H4_confirm
+data: data/splits/data_tune.yaml
+eval_split: val
+recipe: configs/recipe.yaml
+common: {epochs: 30}            # <- set epochs from H1
+runs:
+  - {name: A_p2_seed1, model: configs/yolov8n-p2.yaml, set: {seed: 1}}
+  - {name: A_p2_seed2, model: configs/yolov8n-p2.yaml, set: {seed: 2}}
+  - {name: A_v8n,      model: yolov8n.yaml,            set: {seed: 0}}
+  - {name: A_proposed, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}
+  - {name: B_p2_seed1, model: configs/yolov8n-p2.yaml, set: {seed: 1}}          # <- add recipe B keys
+  - {name: B_p2_seed2, model: configs/yolov8n-p2.yaml, set: {seed: 2}}          # <- add recipe B keys
+  - {name: B_v8n,      model: yolov8n.yaml,            set: {seed: 0}}          # <- add recipe B keys
+  - {name: B_proposed, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}  # <- add recipe B keys

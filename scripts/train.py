@@ -1,5 +1,9 @@
 """Train a baseline or the proposed model.
 
+Training arguments are merged in this order (later wins):
+    built-in defaults  <  --recipe yaml  <  explicit CLI flags  <  --set key=value
+so every model can share one recipe (configs/recipe.yaml, fixed in Phase 0.5).
+
 Note: run one process per GPU (e.g. --device 0, --device 1 in separate tmux
 windows). Multi-GPU DDP starts fresh worker processes that do not inherit the
 wavelet settings or the custom-layer registration.
@@ -20,60 +24,83 @@ Ablation, full-image wavelet branch (no split, no ramp):
 Scene-adaptive split ratio (single-camera batches, per-camera ratio):
     python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_scene \
         --scene-priors configs/scene_priors.json --no-mosaic
+
+With the shared recipe and extra overrides:
+    python scripts/train.py --model configs/yolov8n-p2.yaml --name A1 --recipe configs/recipe.yaml --set lr0=0.02
+
+Resume an interrupted run (pass the same wavelet flags as the original run):
+    python scripts/train.py --model configs/yolov8n-p2.yaml --name A1 --resume runs/A1/weights/last.pt
 """
 
 import argparse
 
 import _bootstrap  # noqa: F401
+import yaml
 from ultralytics import YOLO
 
 import wavelet_yolo
 from wavelet_yolo.scene import load_scene_priors, make_scene_trainer
 
+DEFAULTS = dict(data="data/data.yaml", epochs=50, batch=32, imgsz=640, workers=8, device="0", seed=0, patience=100)
+CLI_KEYS = list(DEFAULTS) + ["pretrained"]
 
-def main(args):
-    wavelet_yolo.configure(split_ratio=args.split_ratio, ramp=not args.no_ramp)
-    model = YOLO(args.model)
 
-    overrides = dict(
-        data=args.data,
-        epochs=args.epochs,
-        batch=args.batch,
-        imgsz=args.imgsz,
-        workers=args.workers,
-        device=args.device,
-        seed=args.seed,
-        project=args.project,
-        name=args.name,
-        patience=args.patience,
-    )
-    if args.pretrained:
-        overrides["pretrained"] = args.pretrained
+def parse_set(items):
+    out = {}
+    for item in items or []:
+        key, _, value = item.partition("=")
+        if not key or not _:
+            raise ValueError(f"--set expects key=value, got {item!r}")
+        out[key.strip()] = yaml.safe_load(value)  # "0.01" -> float, "true" -> bool, "SGD" -> str
+    return out
+
+
+def build_overrides(args):
+    overrides = dict(DEFAULTS)
+    if args.recipe:
+        with open(args.recipe, encoding="utf-8") as f:
+            overrides.update(yaml.safe_load(f) or {})
+    overrides.update({k: getattr(args, k) for k in CLI_KEYS if getattr(args, k) is not None})
     if args.no_mosaic:
         # Mosaic/scale/translate move objects vertically and break the
         # "far objects are at the top" assumption behind the split ratio.
         overrides.update(mosaic=0.0, mixup=0.0, scale=0.0, translate=0.0, degrees=0.0)
+    overrides.update(parse_set(args.set))
+    overrides.update(project=args.project, name=args.name)
+    return overrides
 
+
+def main(args):
+    wavelet_yolo.configure(split_ratio=args.split_ratio, ramp=not args.no_ramp)
+    kwargs = {}
     if args.scene_priors:
-        trainer = make_scene_trainer(load_scene_priors(args.scene_priors), args.split_ratio)
-        model.train(trainer=trainer, **overrides)
-    else:
-        model.train(**overrides)
+        kwargs["trainer"] = make_scene_trainer(load_scene_priors(args.scene_priors), args.split_ratio)
+
+    if args.resume:
+        YOLO(args.resume).train(resume=True, **kwargs)
+        return
+
+    overrides = build_overrides(args)
+    print("train args:", {k: overrides[k] for k in sorted(overrides)})
+    YOLO(args.model).train(**overrides, **kwargs)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--model", required=True, help="yolov8n.pt / yolo11n.pt / configs/*.yaml")
-    p.add_argument("--data", default="data/data.yaml", help="written by scripts/setup_server.sh")
     p.add_argument("--name", required=True)
     p.add_argument("--project", default="runs")
-    p.add_argument("--epochs", type=int, default=50)
-    p.add_argument("--batch", type=int, default=32)
-    p.add_argument("--imgsz", type=int, default=640)
-    p.add_argument("--workers", type=int, default=8)
-    p.add_argument("--device", default="0")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--patience", type=int, default=100)
+    p.add_argument("--recipe", default=None, help="yaml of Ultralytics train args shared by all models")
+    p.add_argument("--set", nargs="*", metavar="KEY=VALUE", help="extra Ultralytics train args, e.g. lr0=0.02")
+    p.add_argument("--resume", default=None, help="last.pt of an interrupted run")
+    p.add_argument("--data", default=None, help=f"default {DEFAULTS['data']} (written by setup_server.sh)")
+    p.add_argument("--epochs", type=int, default=None, help=f"default {DEFAULTS['epochs']}")
+    p.add_argument("--batch", type=int, default=None, help=f"default {DEFAULTS['batch']}")
+    p.add_argument("--imgsz", type=int, default=None, help=f"default {DEFAULTS['imgsz']}")
+    p.add_argument("--workers", type=int, default=None, help=f"default {DEFAULTS['workers']}")
+    p.add_argument("--device", default=None, help=f"default {DEFAULTS['device']}")
+    p.add_argument("--seed", type=int, default=None, help=f"default {DEFAULTS['seed']}")
+    p.add_argument("--patience", type=int, default=None, help=f"default {DEFAULTS['patience']}")
     p.add_argument("--pretrained", default=None, help="e.g. yolov8n.pt to transfer matching layers into a YAML model")
     p.add_argument("--split-ratio", type=float, default=wavelet_yolo.DEFAULT_SPLIT_RATIO)
     p.add_argument("--scene-priors", default=None, help="enable scene-adaptive split ratio")
