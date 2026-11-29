@@ -1,122 +1,269 @@
-# 전체 실험 순서 (scripts/status_page.py가 읽어 진행 상황 페이지를 만듭니다)
+# 전체 실험 순서 (scripts/status_page.py가 읽어 실험 현황 페이지를 만듭니다)
 #
-# 단계(stage) 안의 작업(step)마다:
+# 단계(stage): title, desc(단계 설명), gate(게이트 이름), gate_rule(통과 기준)
+# 작업(step):
+#   what / why / decide: 페이지의 [내용] 버튼에 보이는 설명 (무엇을 · 왜 · 결과로 무엇을 정하는지)
 #   done:    모두 만족하면 완료. exists: <glob> / upload_complete: true / sweep: <sweep yaml>
 #   running: 이 패턴의 프로세스가 돌고 있으면 "진행 중"
-#   results: 결과로 보여 줄 파일 (md·csv는 표, png는 그림)
-# 게이트 판단은 results/gates/<게이트 id>.md 에 적으면 해당 단계 아래에 표시됩니다.
+#   results: [결과] 버튼에 보일 파일 (md·csv는 표, png는 그림)
+# 게이트 판단은 results/gates/<게이트 이름>.md 에 적으면 그 단계의 [단계 설명] 안에 표시됩니다.
 
 stages:
   - id: prep
     title: 준비 · 데이터
+    desc: >-
+      실험에 쓸 데이터를 서버에 올리고, 모든 실험이 함께 쓰는 설정 파일(데이터 경로, 카메라별
+      prior, 데이터 분할)을 만듭니다.
     steps:
       - id: upload
-        title: 데이터 업로드 (640px, 약 15GB)
+        title: 데이터 업로드 (640px, 약 18.7GB)
+        what: >-
+          AI Hub 원본(1080p·720p JPEG 16.4만 장, 약 95GB)을 노트북에서 긴 변 640px로 줄이고 YOLO 라벨로
+          변환한 뒤, 500MB 묶음 35개로 나눠 서버에 올립니다. 묶음마다 SHA-256으로 손상 여부를 확인한 뒤 풉니다.
+        why: >-
+          서버 회선이 느려 95GB 원본을 그대로 올리면 수십 시간이 걸립니다. 학습 해상도(imgsz 640)와 같은 크기로
+          미리 줄이면 학습이 보는 픽셀은 같으면서 올릴 양과 이미지 해독 부담이 크게 줄어듭니다. 이 변환에서
+          개별연구 코드의 두 버그(다른 카메라 이미지와 라벨이 섞임, 720p 박스가 2/3로 줄어듦)도 바로잡았습니다.
+        decide: "결과: 학습 145,419장 · 검증 18,155장 · 박스 약 189만 개 (원본 중 720p 15,993장)"
         done: [{upload_complete: true}]
         running: "push_shards|tar xf"
       - id: setup
-        title: 서버 설정 · scene prior · 분할 생성
+        title: 서버 설정 · scene prior · 데이터 분할
+        what: >-
+          절대경로 data.yaml을 만들고, 새 라벨로 카메라별 split ratio(scene prior)를 다시 계산합니다. 그리고 세 가지
+          분할을 만듭니다. ① screening subset: 학습 이미지의 1/5(빠른 탐색용) ② 카메라 hold-out: 카메라 14대를
+          통째로 빼서 "처음 보는 카메라" 평가용 ③ S-tune: 카메라마다 일부 날짜를 떼어 낸 튜닝 전용 검증셋.
+        why: >-
+          튜닝에 공식 검증셋을 쓰면 그 검증셋에 맞춰진 값이 골라져 최종 성능이 부풀려집니다. 그래서 튜닝은 학습
+          데이터 안에서 떼어 낸 S-tune으로만 하고, 공식 검증셋과 hold-out은 결과 보고에만 씁니다. scene prior는
+          개별연구 때 잘못 변환된 라벨로 계산된 값이라 새로 구합니다.
+        decide: "결과: scene prior 69개 카메라(ratio 0.063~0.715, 중앙값 0.218), hold-out 14대, tune-val 4,936장"
         done: [{exists: data/data.yaml}, {exists: configs/scene_priors.json}, {exists: data/splits/data_tune.yaml}]
         running: "setup_server|make_splits|compute_scene_priors"
         results: [results/phase0/splits.md]
 
   - id: phase0
     title: Phase 0 · 사전 점검 (학습 없음)
+    desc: >-
+      새로 학습하지 않고, 개별연구 모델과 데이터만으로 이후 실험의 방향을 정하는 빠른 점검입니다.
+      웨이블릿이 실제로 쓰이는지, 2D 영역 prior에 가능성이 있는지, 카메라 화각이 고정돼 있는지를 먼저 봅니다.
     gate: G0
+    gate_rule: >-
+      E0-1·2에서 WTC를 꺼도 mAP 변화가 0.3%p 미만이면 웨이블릿의 기여가 작다는 신호입니다. 이 경우 Phase 1의
+      ablation 결과로 확정하고, 필요하면 prior의 적용 대상을 P2 헤드 쪽으로 바꿉니다.
     steps:
       - id: E0-1_2
-        title: "E0-1·2 웨이블릿 의존도 점검 (채널 순서, WTC 끄기, ratio 변경)"
+        title: "E0-1·2 웨이블릿 의존도 점검"
+        what: >-
+          개별연구 Proposed 체크포인트는 그대로 두고 추론 설정만 바꿔 검증합니다. 학습 때 채널 순서와 개별연구 평가
+          때 채널 순서(legacy), WTC 출력 끄기, split ratio 0.2·0.6·1.0, 램프 없이 전체 영역, 카메라별 ratio.
+        why: >-
+          개별연구의 평가 코드는 학습 때와 다른 순서로 웨이블릿 서브밴드를 읽었는데도 mAP가 거의 같았습니다. WTC를
+          꺼도 성능이 그대로라면 모델이 웨이블릿을 거의 쓰지 않는다는 뜻이고, 논문의 핵심 주장(Q1: 웨이블릿이 P2 헤드와
+          별개로 성능을 올린다)을 다시 세워야 합니다. 재학습 없이 몇십 분 만에 얻는 첫 신호입니다.
+        decide: >-
+          게이트 G0 판단 근거. 이 체크포인트는 버그가 있던 데이터로 학습됐으므로 절대 수치보다 설정 사이의 차이를 봅니다.
         done: [{exists: results/phase0/probe.md}]
         running: "phase0_probe"
         results: [results/phase0/probe.md]
       - id: E0-3
-        title: "E0-3 2D 히트맵 vs 가로 split (같은 면적에서 소형 객체 포함률)"
+        title: "E0-3 2D 히트맵 vs 가로 split"
+        what: >-
+          카메라마다 소형 객체(긴 변 40px 이하, 1080p 기준)의 위치를 누적해 2D 히트맵을 만듭니다. 같은 면적을 덮을 때
+          가로 split(화면 위쪽 띠)과 2D 히트맵 영역이 소형 객체를 각각 몇 %나 포함하는지 곡선으로 비교합니다.
+        why: >-
+          이 논문의 새 아이디어(Q2)는 가로 띠 대신 객체가 실제로 나타나는 2D 영역에만 WTC를 적용하는 것입니다. 같은
+          면적에서 2D 영역이 소형 객체를 훨씬 많이 담으면 2D prior의 잠재 이득이 크고, 차이가 작으면 Phase 2의 가치가
+          줄어듭니다.
+        decide: "Phase 2(2D prior)를 얼마나 비중 있게 할지"
         done: [{exists: results/phase0/heatmaps/coverage_curve.png}]
         running: "scene_heatmaps"
         results: [results/phase0/heatmaps/coverage_curve.png, results/phase0/heatmaps/coverage_curve.csv]
       - id: E0-4
         title: "E0-4 날짜별 화각 변화 (PTZ) 점검"
+        what: >-
+          카메라·날짜마다 평균 이미지의 윤곽선(에지)을 비교해, 화각이 바뀐(회전·줌) 날짜가 있는 카메라를 찾습니다.
+        why: >-
+          장면 prior는 카메라 화각이 고정돼 있다는 전제에 기대고 있습니다. 날짜마다 화각이 바뀌는 카메라가 있으면
+          카메라 단위가 아니라 날짜 단위로 prior를 만들어야 합니다.
+        decide: "prior를 카메라 단위로 만들지, 날짜 단위로 만들지"
         done: [{exists: results/phase0/views.csv}]
         running: "check_views"
         results: [results/phase0/views.csv]
       - id: E0-6
-        title: "E0-6 카메라 hold-out · S-tune 분할 통계"
+        title: "E0-6 데이터 분할 통계"
+        what: 분할마다 카메라 수, 이미지 수, 객체 수, 소형 객체 비율을 표로 정리합니다.
+        why: >-
+          논문에 실을 데이터 분할 표입니다. hold-out 카메라와 S-tune이 소형 객체 비율 면에서 원래 데이터와 비슷하게
+          뽑혔는지도 여기서 확인합니다.
+        decide: "분할이 치우치지 않았는지"
         done: [{exists: results/phase0/splits.md}]
         results: [results/phase0/splits.md]
       - id: E0-5
-        title: "E0-5 1/5 subset이 전체 데이터를 대표하는가 (YOLOv8n 30 epoch × 2)"
+        title: "E0-5 1/5 subset이 전체 데이터를 대표하는가"
+        what: YOLOv8n을 1/5 subset과 전체 데이터로 각각 30 epoch 학습해 결과를 비교합니다.
+        why: >-
+          앞으로 대부분의 탐색을 1/5 subset으로 돌려 시간을 아낍니다. subset에서 나온 모델 간 순위가 전체 데이터와
+          같아야 이 방식이 정당화됩니다. 전체 데이터 학습이 무거워서 이번 대기열에서는 뺐고, 나중에 돌립니다.
+        decide: "screening(1/5 subset) 방식을 계속 써도 되는지"
         done: [{exists: results/phase0/E0-5_v8n_full.csv}]
         running: "E0-5_v8n"
         results: [results/phase0/E0-5_v8n_subset.csv, results/phase0/E0-5_v8n_full.csv]
 
   - id: phase05
-    title: Phase 0.5 · 공통 학습 레시피 튜닝 (S-tune)
+    title: Phase 0.5 · 공통 학습 레시피 튜닝
+    desc: >-
+      모든 모델이 똑같은 학습 레시피를 쓰도록, 웨이블릿이 없는 중립 모델(YOLOv8n-P2)로 S-tune에서 레시피를 정합니다.
+      레시피를 제안 모델에 유리하게 맞추면 비교가 불공정해지기 때문입니다. 개별연구는 모델마다 사전학습 여부, batch,
+      학습 길이가 달랐는데, 이 단계가 그 문제를 해결합니다.
     gate: G0.5
+    gate_rule: >-
+      최종 레시피를 configs/recipe.yaml에 고정하고 v0.2.0 태그를 붙입니다. 이후 레시피를 바꾸면 앞선 실험을 모두
+      다시 돌려야 하므로 바꾸지 않는 것이 원칙입니다.
     steps:
       - id: H1
-        title: "H1 학습 길이 (80 epoch 수렴 곡선)"
+        title: "H1 학습 길이"
+        what: YOLOv8n-P2를 80 epoch 1회 학습하고, epoch마다 tune-val 성능이 어디서 수렴하는지 봅니다.
+        why: >-
+          epoch 수는 시간과 성능을 가장 크게 좌우합니다. 30~50 epoch에서 곡선이 평평해지면, 앞으로 수십 번 할 학습을
+          그 길이로 줄여 몇 배의 시간을 아낄 수 있습니다.
+        decide: "30 / 50 / 80 epoch 중 선택"
         done: [{sweep: configs/sweeps/H1_epochs.yaml}]
         running: "sweeps/H1_epochs"
         results: [results/sweeps/H1_epochs.md]
       - id: H2
         title: "H2 옵티마이저 · 학습률 · batch"
+        what: >-
+          6가지를 각각 30 epoch 학습해 비교합니다. auto(개별연구 설정), SGD 학습률 0.01·0.02, AdamW 0.001·0.002,
+          SGD 0.01 + batch 64.
+        why: >-
+          개별연구는 Ultralytics의 'auto'(학습 길이에 따라 옵티마이저를 자동으로 고름)를 써서 모델마다 실제 설정이
+          달랐습니다. 명시적인 값을 정해 모든 모델에 똑같이 적용합니다.
+        decide: "옵티마이저 · 학습률 · batch"
         done: [{sweep: configs/sweeps/H2_optim.yaml}]
         running: "sweeps/H2_optim"
         results: [results/sweeps/H2_optim.md]
       - id: H3
-        title: "H3 증강 (mosaic, close_mosaic, scale)"
+        title: "H3 데이터 증강"
+        what: >-
+          5가지를 각각 30 epoch 학습해 비교합니다. mosaic 1.0 + 마지막 10/20 epoch 끔, mosaic 0.5, mosaic 0,
+          scale 0.25.
+        why: >-
+          mosaic은 이미지 4장을 이어 붙여 객체 위치를 섞기 때문에 "원경은 화면 위쪽"이라는 위치 prior와 충돌합니다.
+          반대로 개별연구에서 mosaic을 끄자 성능이 크게 떨어졌습니다. 성능과 prior 보존 사이의 균형점을 찾습니다.
+        decide: "mosaic · close_mosaic · scale"
         done: [{sweep: configs/sweeps/H3_aug.yaml}]
         running: "sweeps/H3_aug"
         results: [results/sweeps/H3_aug.md]
       - id: H4
-        title: "H4 상위 레시피 확인 (seed 추가, A0·A3)"
+        title: "H4 상위 레시피 확인"
+        what: >-
+          H2·H3에서 고른 상위 레시피 2개를 seed를 바꿔 다시 학습하고, YOLOv8n(A0)과 개별연구 방식(A3)에도 적용해
+          순위가 유지되는지 봅니다.
+        why: >-
+          30 epoch 한 번의 차이는 seed 운일 수 있습니다. 또 레시피가 특정 모델에만 유리하지 않은지 확인해야 공정한
+          비교라고 말할 수 있습니다.
+        decide: "최종 레시피 (게이트 G0.5)"
         done: [{sweep: configs/sweeps/H4_confirm.yaml}]
         running: "sweeps/H4_confirm"
         results: [results/sweeps/H4_confirm.md]
 
   - id: phase1
-    title: Phase 1 · 공정한 ablation (A0~A5, seed 3개)
+    title: Phase 1 · 공정한 ablation
+    desc: >-
+      같은 레시피로 구성 요소를 하나씩 더해 각각의 기여를 분리합니다. 각 구성을 seed 3개로 돌려 평균과 표준편차를
+      봅니다. 논문의 핵심 ablation 표가 됩니다.
     gate: G1
+    gate_rule: >-
+      WTC를 넣은 구성(A2·A3)이 P2 헤드만 넣은 구성(A1)보다 seed 표준편차 이상 좋아야 웨이블릿을 주 기여로 유지합니다.
+      아니면 prior를 P2 헤드의 연산 영역에 적용하는 방향으로 바꿉니다.
     steps:
       - id: A
-        title: "A0 YOLOv8n · A1 +P2 · A2 +WTC 전체 · A3 +가로 split · A4 +scene ratio · A5 mosaic 끔"
+        title: "A0~A5 구성 요소별 기여"
+        what: >-
+          A0 YOLOv8n(처음부터 학습) · A1 +P2 헤드 · A2 +WTC 전체 영역 · A3 +WTC 가로 split 0.4 + 램프(개별연구 방식) ·
+          A4 +카메라별 ratio(고친 코드) · A5 A3에서 mosaic 끔.
+        why: >-
+          개별연구 Proposed는 P2 헤드와 웨이블릿을 함께 넣어서, 성능 향상이 어느 쪽 덕분인지 알 수 없었습니다(Q1).
+          학습 조건도 모델마다 달랐습니다. 같은 조건에서 하나씩 더해야 각 요소의 기여를 말할 수 있습니다.
+        decide: "게이트 G1: 웨이블릿을 주 기여로 유지할지"
         done: [{exists: results/phase1/summary.md}]
         running: "sweeps/A_|phase1"
         results: [results/phase1/summary.md]
 
   - id: phase2
-    title: Phase 2 · 2D 장면 prior (oracle)
+    title: Phase 2 · 2D 장면 prior
+    desc: >-
+      가로 split(화면 위쪽 띠)을 카메라별 2D 히트맵 마스크로 바꿉니다. 여기서 쓰는 prior는 학습 라벨로 만든
+      oracle이라, 2D prior로 얻을 수 있는 이득의 상한선입니다.
     gate: G2
+    gate_rule: B 계열 중 최고 성능이 A3·A4보다 AP_small에서 seed 표준편차 이상 높으면 2D prior를 채택합니다.
     steps:
       - id: B
-        title: "B1 hard mask · B2 soft mask · B3 전체 객체 mask · B4 증강 정합 · B5 P2 헤드 적용"
+        title: "B1~B5 2D 마스크 방식 비교"
+        what: >-
+          B1 hard mask(임계값으로 0/1) · B2 soft mask(연속값을 그대로 곱함) · B3 크기와 무관하게 모든 객체 기준 마스크 ·
+          B4 증강(mosaic·뒤집기·확대)에 맞춰 마스크도 같이 변환 · B5 마스크 밖의 P2 헤드 예측 억제.
+        why: >-
+          논문의 새 기여(Q2)입니다. 객체가 실제로 나오는 영역에만 고주파(웨이블릿) 정보를 더하면, 같은 연산으로 소형
+          객체를 더 잘 잡는다는 가설을 검증합니다.
+        decide: "게이트 G2: 2D prior 채택 여부와 방식"
         done: [{exists: results/phase2/summary.md}]
         running: "sweeps/B_|phase2"
         results: [results/phase2/summary.md]
 
   - id: phase3
     title: Phase 3 · 라벨 없는 prior와 일반화
+    desc: >-
+      실제로 새 CCTV를 설치하면 그 카메라의 라벨이 없습니다. 라벨 없이 prior를 얻을 수 있는지, 처음 보는 카메라에서도
+      효과가 유지되는지 확인합니다(Q3).
     steps:
       - id: C
-        title: "C1 pseudo-prior · C2 처음 보는 카메라 · C3 외부 데이터셋 · C4 수렴 곡선"
+        title: "C1~C4 pseudo-prior와 일반화"
+        what: >-
+          C1 사전학습 검출기로 라벨 없는 프레임(50·200·1000장)을 추론해 만든 pseudo-prior · C2 hold-out 카메라 14대에서
+          prior 없음 / 가로 split / pseudo-prior / oracle 비교 · C3 외부 데이터셋(Scenes100, UA-DETRAC) ·
+          C4 관찰한 프레임 수에 따른 성능 수렴 곡선.
+        why: >-
+          oracle prior만으로는 실제로 쓸 수 없습니다. "설치 후 몇 분만 관찰하면 충분한가"가 실제 CCTV 적용의 핵심
+          질문이고, 다른 데이터셋에서도 통해야 일반적인 방법이라고 말할 수 있습니다.
+        decide: "라벨 없는 적용 가능성, 필요한 관찰 시간"
         done: [{exists: results/phase3/summary.md}]
         running: "phase3"
         results: [results/phase3/summary.md]
 
   - id: phase4
-    title: Phase 4 · 효율 (sparse 연산, 속도)
+    title: Phase 4 · 효율 (실제 속도)
+    desc: >-
+      prior로 연산할 영역을 줄여 실제로 빨라지는지 확인합니다(Q4). 지금 구조는 마스크 밖을 0으로 채울 뿐 연산량은
+      그대로라서, 제안 모델이 YOLOv8n보다 GPU 기준 약 31% 느립니다.
     steps:
       - id: D
-        title: "D1 sparse WTC · D2 sparse P2 헤드 · D3 정확도-속도 곡선"
+        title: "D1~D3 sparse 연산과 속도"
+        what: >-
+          D1 마스크 안의 타일만 골라 WTC 계산(gather → 계산 → scatter) · D2 마스크 밖에서는 P2 헤드 연산 생략 ·
+          D3 마스크 임계값을 바꿔 가며 정확도-속도 곡선을 그려 YOLOv8n, YOLOv8n-P2, YOLO11n과 비교.
+        why: >-
+          연구 목표가 "YOLO보다 빠르고 정확한" 방법입니다. 정확도만 높고 느리면 목표의 절반만 이룬 셈이라, 실제 지연시간을
+          줄여야 합니다. P2 헤드가 연산 증가(8.1 → 12.2 GFLOPs)의 주원인이라 D2가 특히 중요합니다.
+        decide: "속도까지 주장할 수 있는지"
         done: [{exists: results/phase4/summary.md}]
         running: "phase4|benchmark_fps"
         results: [results/phase4/summary.md]
 
   - id: phase5
-    title: Phase 5 · 최종 비교 (전체 데이터)
+    title: Phase 5 · 최종 비교
+    desc: 정해진 레시피와 최종 구성으로 전체 데이터에서 학습해 논문의 최종 표를 만듭니다.
     steps:
       - id: F
         title: "최종 모델과 baseline 전체 학습 · 평가"
+        what: >-
+          최종 모델과 baseline(YOLOv8n, YOLOv8n-P2, YOLO11n 등)을 전체 학습 데이터로 학습하고, 공식 검증셋과 hold-out
+          카메라에서 평가합니다. mAP, AP_small, 크기별 recall, FPS를 모두 잽니다.
+        why: >-
+          지금까지의 결과는 1/5 subset(screening)에서 나온 것입니다. 전체 데이터에서 같은 결론이 나오는지 확인하고
+          논문에 실을 최종 수치를 만듭니다.
+        decide: "논문 최종 표"
         done: [{exists: results/phase5/summary.md}]
         running: "phase5"
         results: [results/phase5/summary.md]

@@ -1,15 +1,17 @@
-"""Mobile status page for the GPU server, in Korean (standard library + PyYAML).
+"""Status page for the GPU server, in Korean (standard library + PyYAML).
 
     python scripts/status_page.py --port 8384
     python scripts/status_page.py --once > page.html      # render once
 
-Shows the whole experiment sequence from configs/pipeline.yaml with the current
-step highlighted, each stage's results (markdown / csv tables, png figures),
-the running training runs, upload progress, GPU / disk, auto-stop state and the
-newest log. Step states are derived from result files and running processes,
-so the page needs no bookkeeping. It only reads files; nothing on the page can
-change the server. Expose it through the instance portal (token auth), never on
-an open port.
+Shows the whole experiment sequence from configs/pipeline.yaml: every stage and
+step with its state and percentage, and per step a [내용] button (what is done,
+why, what it decides) and a [결과] button (result tables / figures, sweep
+progress). The side column shows auto-stop, server load, recent training runs
+and the newest log. States are derived from result files and running
+processes, so the page needs no bookkeeping. Opened panels and the scroll
+position survive the 30 s auto-refresh. The page only reads files; nothing on
+it can change the server. Expose it through the instance portal (token auth),
+never on an open port.
 """
 
 import argparse
@@ -31,33 +33,89 @@ import yaml
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KST = timezone(timedelta(hours=9))
 SERVE_DIRS = ("results",)  # files under these folders can be fetched by the page (figures)
+REFRESH_S = 30
 CSS = """
-:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#6b6b76;--card:#f4f4f7;--line:#d9d9e0;--acc:#2563eb;--ok:#15803d;--warn:#b45309}
-@media(prefers-color-scheme:dark){:root{--bg:#121216;--fg:#ececf1;--mut:#9a9aa6;--card:#1e1e24;--line:#33333c;--acc:#60a5fa;--ok:#4ade80;--warn:#fbbf24}}
-*{box-sizing:border-box}body{margin:0;padding:14px;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;max-width:1280px;margin:auto}
-.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 18px;align-items:start}
-.col-right{position:sticky;top:0}
-@media(max-width:820px){.cols{grid-template-columns:minmax(0,1fr)}.col-right{order:-1;position:static}}
-h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 8px}h3{font-size:14px;margin:12px 0 6px}.mut{color:var(--mut);font-size:13px}
-.card{background:var(--card);border-radius:12px;padding:12px 14px;margin:12px 0}
-.now{border:2px solid var(--acc)}.now .big{font-size:17px;font-weight:650;margin:2px 0 6px}
-.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:4px 0 8px}.bar>i{display:block;height:100%;background:var(--acc)}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px}.kv b{font-weight:600}
-table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
-td,th{padding:4px 6px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+:root{color-scheme:light dark;--bg:#f6f7f9;--fg:#17181c;--mut:#666a73;--card:#fff;--soft:#f1f3f6;--line:#e2e5ea;
+ --acc:#2457d6;--acc-bg:#e8efff;--ok:#16803c;--ok-bg:#e5f6eb;--warn:#a85a00;--warn-bg:#fff2df;--wait-bg:#eef0f3}
+@media(prefers-color-scheme:dark){:root{--bg:#101114;--fg:#e9eaee;--mut:#9da1aa;--card:#191b20;--soft:#22252b;--line:#2d3038;
+ --acc:#7aa2ff;--acc-bg:#1d2a4a;--ok:#5bd08a;--ok-bg:#163223;--warn:#f3b45a;--warn-bg:#3a2a12;--wait-bg:#262930}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:18px 16px 40px;max-width:1320px;background:var(--bg);color:var(--fg);
+ font:16px/1.65 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 10px}
+.sub{color:var(--mut);font-size:14px;margin-top:2px}
+.mut{color:var(--mut);font-size:14px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:0 20px;align-items:start;margin-top:14px}
+@media(max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}.col-main{order:-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:0 0 14px}
+.now{border:2px solid var(--acc)}
+.now .stage-name{color:var(--mut);font-size:14px}
+.now .step-name{font-size:19px;font-weight:700;margin:2px 0 8px;line-height:1.4}
+.bar{height:8px;border-radius:5px;background:var(--wait-bg);overflow:hidden;margin:6px 0}
+.bar>i{display:block;height:100%;background:var(--acc);border-radius:5px}
+.bar.ok>i{background:var(--ok)}
+.chip{display:inline-block;font-size:13px;font-weight:600;padding:1px 9px;border-radius:999px;white-space:nowrap}
+.chip.done{color:var(--ok);background:var(--ok-bg)}.chip.run{color:var(--acc);background:var(--acc-bg)}
+.chip.wait{color:var(--mut);background:var(--wait-bg)}.chip.warn{color:var(--warn);background:var(--warn-bg)}
+.stage{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 14px;overflow:hidden}
+.stage.run{border-color:var(--acc)}
+.stage-head{padding:14px 18px 10px}
+.stage-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.stage-title{font-size:17px;font-weight:700;flex:1;min-width:200px}
+.pct{font-variant-numeric:tabular-nums;font-weight:700;font-size:15px;min-width:44px;text-align:right}
+.step{border-top:1px solid var(--line);padding:12px 18px}
+.step.run{background:color-mix(in srgb,var(--acc-bg) 45%,transparent)}
+.step-top{display:flex;align-items:flex-start;gap:10px}
+.dot{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;margin-top:2px}
+.dot.done{background:var(--ok-bg);color:var(--ok)}.dot.run{background:var(--acc);color:#fff}.dot.wait{background:var(--wait-bg);color:var(--mut)}
+.step-title{flex:1;font-weight:600;line-height:1.45}
+.step.wait .step-title{color:var(--mut);font-weight:500}
+.btns{display:flex;gap:8px;margin:8px 0 0 32px;flex-wrap:wrap}
+button.tg{font:inherit;font-size:14px;padding:4px 14px;border-radius:9px;border:1px solid var(--line);background:var(--soft);
+ color:var(--fg);cursor:pointer}
+button.tg:hover{border-color:var(--acc)}
+button.tg[aria-expanded=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+button.tg:disabled{opacity:.45;cursor:default}
+.panel{display:none;margin:10px 0 2px 32px;padding:12px 14px;background:var(--soft);border-radius:10px;font-size:15px}
+.panel.open{display:block}
+.panel h4{margin:10px 0 4px;font-size:14px;color:var(--mut);font-weight:700}
+.panel h4:first-child{margin-top:0}
+.panel p{margin:0 0 4px}
+.stage .panel{margin:10px 0 0}
+.decide{border-left:3px solid var(--acc);padding-left:10px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:15px}.kv b{font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;background:var(--card)}
+td,th{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600}
 td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}
-.scroll{overflow-x:auto}pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:0}
+.scroll{overflow-x:auto;margin:6px 0 10px;border-radius:8px}
+.file{color:var(--mut);font-size:13px;margin-top:8px}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12.5px;margin:6px 0 0}
+img{max-width:100%;border-radius:8px;background:#fff;margin-top:6px}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.acc{color:var(--acc)}
-ol.tl{list-style:none;padding:0;margin:0}ol.tl>li{padding:6px 0;border-bottom:1px solid var(--line)}ol.tl>li:last-child{border:0}
-ol.tl ul{list-style:none;padding:2px 0 0 22px;margin:0;font-size:13px}
-.ic{display:inline-block;width:20px}.row{display:flex;justify-content:space-between;gap:8px}
-.pct{font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}.bar.thin{height:4px;margin:3px 0 2px 20px}.st-done{color:var(--ok)}.st-run{color:var(--acc);font-weight:650}.st-wait{color:var(--mut)}
-details{background:var(--card);border-radius:12px;padding:10px 14px;margin:10px 0}summary{cursor:pointer;font-weight:600}
-img{max-width:100%;border-radius:8px;background:#fff}
+details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 18px;margin:0 0 14px}
+summary{cursor:pointer;font-weight:600}
+.proc{font-size:13px;color:var(--mut);margin-top:4px;word-break:break-all}
 """
-ICON = {"done": "✓", "run": "▶", "wait": "○"}
+# panel toggles; open panels and the scroll position are kept across the auto-refresh
+JS = """
+const KEY='exp-status-open';
+const openSet=new Set(JSON.parse(sessionStorage.getItem(KEY)||'[]'));
+function apply(){document.querySelectorAll('button.tg[data-t]').forEach(b=>{
+  const on=openSet.has(b.dataset.t);b.setAttribute('aria-expanded',on);
+  const p=document.getElementById(b.dataset.t);if(p)p.classList.toggle('open',on);});}
+document.addEventListener('click',e=>{const b=e.target.closest('button.tg[data-t]');if(!b||b.disabled)return;
+  const t=b.dataset.t;
+  // one panel per row: closing the sibling keeps the layout calm
+  document.querySelectorAll(`button.tg[data-g="${b.dataset.g}"]`).forEach(o=>{if(o!==b)openSet.delete(o.dataset.t);});
+  openSet.has(t)?openSet.delete(t):openSet.add(t);
+  sessionStorage.setItem(KEY,JSON.stringify([...openSet]));apply();});
+apply();
+const y=sessionStorage.getItem('exp-status-y');if(y!==null)window.scrollTo(0,+y);
+setTimeout(()=>{sessionStorage.setItem('exp-status-y',window.scrollY);location.reload();},%d000);
+""" % REFRESH_S
+ICON = {"done": "✓", "run": "▶", "wait": ""}
 LABEL = {"done": "완료", "run": "진행 중", "wait": "대기"}
-
 
 def sh(cmd):
     try:
@@ -190,6 +248,7 @@ def pipeline_state():
     return stages, current, upload, procs
 
 
+
 # ------------------------------------------------------------- rendering ----
 
 def md_tables(path):
@@ -266,87 +325,6 @@ def sweep_detail_html(d):
     n_done = sum(r["scored"] for r in d["runs"])
     return f'<div class="mut">실행 {n_done}/{len(d["runs"])}개 완료</div><table>{"".join(rows)}</table>'
 
-
-def section_now(current, upload):
-    if not current:
-        return '<div class="card now"><h2>지금</h2><div class="big ok">모든 단계 완료</div></div>'
-    stage, step = current
-    head = (f'<div class="mut">{esc(stage["title"])} · 단계 {stage["frac"] * 100:.0f}%</div>'
-            f'<div class="big">{esc(step["title"])} · {step["frac"] * 100:.0f}%</div>')
-    state = (f'<span class="acc">진행 중</span>' if step["state"] == "run"
-             else '<span class="warn">다음 작업 (아직 시작 안 함)</span>')
-    body = ""
-    if step["id"] == "upload" and upload:
-        eta = ""
-        if upload["rate"]:
-            left = (upload["bytes"] - upload["done_bytes"]) / 1e6 / upload["rate"] / 60
-            eta = f" · {upload['rate']:.1f} MB/s · 남은 시간 약 {left:.0f}분"
-        body = (bar(upload["done_bytes"] / max(upload["bytes"], 1)) +
-                f'<div>{upload["done"]}/{upload["n"]} 묶음 · {upload["done_bytes"] / 1e9:.1f}/'
-                f'{upload["bytes"] / 1e9:.1f} GB{eta}</div>' +
-                ('' if upload["complete"] else '<div class="mut">PC에서 묶음을 만드는 중이라 전체 개수가 늘어납니다</div>'))
-    elif step.get("detail"):
-        d = step["detail"]
-        body = bar(sum(r["scored"] for r in d["runs"]) / len(d["runs"])) + sweep_detail_html(d)
-    return f'<div class="card now"><h2>지금 · {state}</h2>{head}{body}</div>'
-
-
-def section_timeline(stages):
-    items = []
-    for s in stages:
-        n_done = sum(t["state"] == "done" for t in s["steps"])
-        sub = "".join(
-            f'<li class="st-{t["state"]}"><span class="ic">{ICON[t["state"]]}</span>{esc(t["title"])}'
-            f'{pct(t)}</li>' for t in s["steps"])
-        items.append(
-            f'<li><div class="row"><span class="st-{s["state"]}"><span class="ic">{ICON[s["state"]]}</span>'
-            f'{esc(s["title"])}</span><span class="pct st-{s["state"]}">{s["frac"] * 100:.0f}%</span></div>'
-            f'{mini_bar(s["frac"]) if s["state"] == "run" else ""}<ul>{sub}</ul></li>')
-    done = sum(t["state"] == "done" for s in stages for t in s["steps"])
-    total = sum(len(s["steps"]) for s in stages)
-    overall = sum(t["frac"] for s in stages for t in s["steps"]) / max(total, 1)
-    return (f'<div class="card"><h2>전체 실험 순서 · {overall * 100:.0f}%</h2>{bar(overall)}'
-            f'<div class="mut">작업 {done}/{total}개 완료 · ✓ 완료 ▶ 진행 중 ○ 대기 · 단계 %는 작업 진행률의 평균</div>'
-            f'<ol class="tl">{"".join(items)}</ol></div>')
-
-
-def pct(t):
-    if t["state"] == "done":
-        return ' <span class="pct st-done">100%</span>'
-    if t["frac"] > 0:
-        return f' <span class="pct st-run">{t["frac"] * 100:.0f}%</span>'
-    if t["state"] == "run":
-        return ' <span class="pct st-run">진행 중</span>'
-    return ""
-
-
-def mini_bar(frac):
-    return f'<div class="bar thin"><i style="width:{max(0.0, min(1.0, frac)) * 100:.1f}%"></i></div>'
-
-
-def section_results(stages, current):
-    out = []
-    cur_stage = current[0]["id"] if current else None
-    for s in stages:
-        parts = []
-        for t in s["steps"]:
-            body = "".join(render_result(p) for p in t.get("results") or [])
-            if t.get("detail") and t["state"] != "wait":
-                body = sweep_detail_html(t["detail"]) + body
-            if body:
-                parts.append(f'<h3><span class="st-{t["state"]}">{ICON[t["state"]]}</span> {esc(t["title"])}</h3>{body}')
-        gate = s.get("gate")
-        gp = rel(f"results/gates/{gate}.md") if gate else None
-        if gp and os.path.exists(gp):
-            parts.append(f'<h3>게이트 {esc(gate)} 판단</h3>{md_tables(gp)}')
-        if not parts:
-            continue
-        opened = " open" if s["id"] == cur_stage else ""
-        out.append(f'<details{opened}><summary>{ICON[s["state"]]} {esc(s["title"])} · {LABEL[s["state"]]}</summary>'
-                   f'{"".join(parts)}</details>')
-    if not out:
-        return '<div class="card"><h2>단계별 결과</h2><div class="mut">아직 결과가 없습니다.</div></div>'
-    return '<h2 style="margin:18px 0 0">단계별 결과</h2>' + "".join(out)
 
 
 def section_runs(limit=6):
@@ -444,29 +422,130 @@ def section_log():
             f'<pre>{esc(chr(10).join(lines))}</pre></details>')
 
 
+
+
+def pct_text(frac, state):
+    if state == "done":
+        return "100%"
+    if frac > 0:
+        return f"{frac * 100:.0f}%"
+    return "진행 중" if state == "run" else "0%"
+
+
+def para(text):
+    return "".join(f"<p>{esc(p.strip())}</p>" for p in str(text).split("\n") if p.strip())
+
+
+def step_content(t):
+    parts = []
+    if t.get("what"):
+        parts.append(f"<h4>무엇을 하나요</h4>{para(t['what'])}")
+    if t.get("why"):
+        parts.append(f"<h4>왜 하나요</h4>{para(t['why'])}")
+    if t.get("decide"):
+        parts.append(f'<h4>결과로 정하는 것</h4><div class="decide">{para(t["decide"])}</div>')
+    return "".join(parts) or '<p class="mut">설명이 없습니다.</p>'
+
+
+def step_results(t):
+    body = ""
+    if t.get("detail") and t["state"] != "wait":
+        body += sweep_detail_html(t["detail"])
+    body += "".join(render_result(p) for p in t.get("results") or [])
+    return body
+
+
+def section_now(current, upload):
+    if not current:
+        return '<div class="card now"><h2>지금</h2><div class="step-name ok">모든 단계를 마쳤습니다</div></div>'
+    stage, step = current
+    chip = ('<span class="chip run">진행 중</span>' if step["state"] == "run"
+            else '<span class="chip warn">다음 작업 · 아직 시작 전</span>')
+    body = ""
+    if step["id"] == "upload" and upload and step["state"] != "done":
+        eta = ""
+        if upload["rate"]:
+            left = (upload["bytes"] - upload["done_bytes"]) / 1e6 / upload["rate"] / 60
+            eta = f" · {upload['rate']:.1f} MB/s · 남은 시간 약 {left:.0f}분"
+        body = (bar(upload["done_bytes"] / max(upload["bytes"], 1)) +
+                f'<div class="mut">{upload["done"]}/{upload["n"]} 묶음 · {upload["done_bytes"] / 1e9:.1f}/'
+                f'{upload["bytes"] / 1e9:.1f} GB{eta}</div>')
+    elif step.get("detail"):
+        body = bar(step["frac"]) + sweep_detail_html(step["detail"])
+    elif step["state"] == "run":
+        body = bar(step["frac"])
+    why = f'<div class="mut" style="margin-top:8px">{esc(step["why"])}</div>' if step.get("why") else ""
+    return (f'<div class="card now"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center">'
+            f'<h2 style="margin:0">지금</h2>{chip}</div>'
+            f'<div class="stage-name">{esc(stage["title"])} · 단계 {stage["frac"] * 100:.0f}%</div>'
+            f'<div class="step-name">{esc(step["title"])} · {pct_text(step["frac"], step["state"])}</div>'
+            f'{body}{why}</div>')
+
+
+def section_pipeline(stages):
+    done = sum(t["state"] == "done" for s in stages for t in s["steps"])
+    total = sum(len(s["steps"]) for s in stages)
+    overall = sum(t["frac"] for s in stages for t in s["steps"]) / max(total, 1)
+    out = [f'<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline">'
+           f'<h2 style="margin:0">전체 실험 순서</h2><span class="pct">{overall * 100:.0f}%</span></div>{bar(overall)}'
+           f'<div class="mut">작업 {done}/{total}개 완료 · 각 작업의 [내용]에서 무엇을 왜 하는지, '
+           f'[결과]에서 결과표와 그림을 볼 수 있습니다.</div></div>']
+    for s in stages:
+        sid = f"s-{s['id']}"
+        gate = ""
+        if s.get("gate"):
+            gate = f"<h4>게이트 {esc(s['gate'])} · 통과 기준</h4>{para(s.get('gate_rule', ''))}"
+            gp = rel(f"results/gates/{s['gate']}.md")
+            if os.path.exists(gp):
+                gate += f'<h4>게이트 {esc(s["gate"])} · 판단</h4>{md_tables(gp)}'
+        steps_html = []
+        for t in s["steps"]:
+            tid = f"{sid}-{t['id']}"
+            res = step_results(t)
+            n_res = "" if res else " disabled"
+            bar_html = (f'<div style="margin-left:32px">{bar(t["frac"])}</div>'
+                        if t["state"] == "run" and t["frac"] > 0 else "")
+            steps_html.append(
+                f'<div class="step {t["state"]}"><div class="step-top">'
+                f'<span class="dot {t["state"]}">{ICON[t["state"]]}</span>'
+                f'<span class="step-title">{esc(t["title"])}</span>'
+                f'<span class="pct {"ok" if t["state"] == "done" else "acc" if t["state"] == "run" else "mut"}">'
+                f'{pct_text(t["frac"], t["state"])}</span></div>{bar_html}'
+                f'<div class="btns"><button class="tg" data-g="{tid}" data-t="{tid}-c">내용</button>'
+                f'<button class="tg" data-g="{tid}" data-t="{tid}-r"{n_res}>결과</button></div>'
+                f'<div class="panel" id="{tid}-c">{step_content(t)}</div>'
+                f'<div class="panel" id="{tid}-r">{res or ""}</div></div>')
+        sbar = bar(s["frac"]).replace('class="bar"', 'class="bar ok"') if s["state"] == "done" else bar(s["frac"])
+        out.append(
+            f'<div class="stage {s["state"]}"><div class="stage-head"><div class="stage-top">'
+            f'<span class="stage-title">{esc(s["title"])}</span><span class="chip {s["state"]}">{LABEL[s["state"]]}</span>'
+            f'<span class="pct">{s["frac"] * 100:.0f}%</span></div>'
+            f'{sbar}'
+            f'<button class="tg" data-g="{sid}" data-t="{sid}-d">단계 설명</button>'
+            f'<div class="panel" id="{sid}-d">{para(s.get("desc", ""))}{gate}</div></div>'
+            f'{"".join(steps_html)}</div>')
+    return "".join(out)
+
+
 def page():
     now = datetime.now(KST).strftime("%m월 %d일 %H:%M:%S")
     try:
         stages, current, upload, procs = pipeline_state()
-        top = section_now(current, upload) + section_timeline(stages)
-        bottom = section_results(stages, current)
+        main = section_now(current, upload) + section_pipeline(stages)
     except Exception as e:
-        procs, top, bottom = processes(), f'<div class="card warn">실험 순서를 읽지 못했습니다: {esc(e)}</div>', ""
-    left = ""
-    for fn in (section_autostop, lambda: section_system(procs), section_runs):
+        procs, main = processes(), f'<div class="card warn">실험 순서를 읽지 못했습니다: {esc(e)}</div>'
+    side = ""
+    for fn in (section_autostop, lambda: section_system(procs), section_runs, section_log):
         try:
-            left += fn()
+            side += fn()
         except Exception as e:  # one broken section must not take the page down
-            left += f'<div class="card mut">{esc(e)}</div>'
-    left += bottom + section_log()
-    # wide screens: status and results on the left, current step and full sequence on the right;
-    # phones: one column with the current step and sequence first
+            side += f'<div class="card mut">{esc(e)}</div>'
     return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30">'
-            f"<title>실험 현황 · CCTV-Wavelet-YOLO</title><style>{CSS}</style></head><body>"
-            f'<h1>실험 현황</h1><div class="mut">CCTV-Wavelet-YOLO · {now} KST · 30초마다 새로고침</div>'
-            f'<div class="cols"><div class="col-left">{left}</div><div class="col-right">{top}</div></div>'
-            f"</body></html>")
+            f'content="width=device-width,initial-scale=1"><title>실험 현황 · CCTV-Wavelet-YOLO</title>'
+            f"<style>{CSS}</style></head><body>"
+            f'<h1>실험 현황</h1><div class="sub">CCTV-Wavelet-YOLO · {now} KST · {REFRESH_S}초마다 새로고침</div>'
+            f'<div class="cols"><div class="col-side">{side}</div><div class="col-main">{main}</div></div>'
+            f"<script>{JS}</script></body></html>")
 
 
 class Handler(BaseHTTPRequestHandler):
