@@ -150,7 +150,7 @@ def evaluate(weights, data_yaml, split="val", imgsz=640, batch=16, device="0", v
     workdir = workdir or tempfile.mkdtemp(prefix="coco_eval_")
     m = YOLO(weights).val(
         data=data_yaml, split=split, imgsz=imgsz, batch=batch, device=device, validator=validator,
-        save_json=True, plots=False, verbose=False, project=workdir, name="val", exist_ok=True,
+        save_json=True, plots=False, verbose=False, project=os.path.abspath(workdir), name="val", exist_ok=True,
     )
     pred_json = os.path.join(str(m.save_dir), "predictions.json")
     preds = json.load(open(pred_json)) if os.path.exists(pred_json) else []

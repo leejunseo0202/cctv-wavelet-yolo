@@ -33,6 +33,7 @@ Resume an interrupted run (pass the same wavelet flags as the original run):
 """
 
 import argparse
+import os
 
 import _bootstrap  # noqa: F401
 import yaml
@@ -66,7 +67,9 @@ def build_overrides(args):
         # "far objects are at the top" assumption behind the split ratio.
         overrides.update(mosaic=0.0, mixup=0.0, scale=0.0, translate=0.0, degrees=0.0)
     overrides.update(parse_set(args.set))
-    overrides.update(project=args.project, name=args.name)
+    # absolute: Ultralytics >= 8.4 puts a relative project under runs/detect/, where sweep.py and
+    # run_phase0.sh would not find the weights
+    overrides.update(project=os.path.abspath(args.project), name=args.name)
     return overrides
 
 
