@@ -1,0 +1,4 @@
+# 2026-11-30: Phase 0.5 H4 (recipes A/B picked automatically from H2/H3 results).
+# Started by a waiter so it begins as soon as overnight_1 (tmux session `queue`) ends:
+#   tmux new -d -s queue2 "while tmux has-session -t queue 2>/dev/null; do sleep 60; done; bash scripts/run_queue.sh configs/queues/overnight_2.txt"
+python scripts/sweep.py configs/sweeps/H4_confirm.yaml --device 0

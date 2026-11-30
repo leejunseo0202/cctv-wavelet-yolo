@@ -224,7 +224,7 @@ CCTV-Wavelet-YOLO/
 python scripts/sweep.py configs/sweeps/H1_epochs.yaml --device 0   # 학습 길이 (80 epoch 곡선)
 python scripts/sweep.py configs/sweeps/H2_optim.yaml  --device 0   # 옵티마이저·학습률·batch
 python scripts/sweep.py configs/sweeps/H3_aug.yaml    --device 0   # 증강 (mosaic 등)
-python scripts/sweep.py configs/sweeps/H4_confirm.yaml --device 0  # 상위 2개 설정 확인
+python scripts/sweep.py configs/sweeps/H4_confirm.yaml --device 0  # H2·H3 결과로 상위 2개 레시피를 자동 선택해 확인
 ```
 
 - 단계마다 결과표가 `results/sweeps/<단계>.md`에 생깁니다. 최적값을 `configs/recipe.yaml`에 옮긴 뒤 다음 단계로 넘어갑니다.

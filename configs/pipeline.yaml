@@ -158,15 +158,17 @@ stages:
       - id: H4
         title: "H4 상위 레시피 확인"
         what: >-
-          H2·H3에서 고른 상위 레시피 2개를 seed를 바꿔 다시 학습하고, YOLOv8n(A0)과 개별연구 방식(A3)에도 적용해
-          순위가 유지되는지 봅니다.
+          H3이 끝나면 자동으로 시작합니다. 레시피 A는 H2 1위 + H3 1위 조합이고, B는 둘 중 1·2위 차이가 더 작은
+          (덜 확실한) 쪽만 2위로 바꾼 조합입니다. 두 레시피를 seed 0·1·2로 학습하고(seed 0은 H2·H3에서 이미 학습한
+          결과를 재사용), YOLOv8n(A0)과 개별연구 방식(A3)에도 적용해 순위가 유지되는지 봅니다. 고른 레시피는
+          [결과]의 '레시피 자동 선택' 표에 나옵니다.
         why: >-
           30 epoch 한 번의 차이는 seed 운일 수 있습니다. 또 레시피가 특정 모델에만 유리하지 않은지 확인해야 공정한
           비교라고 말할 수 있습니다.
         decide: "최종 레시피 (게이트 G0.5)"
         done: [{sweep: configs/sweeps/H4_confirm.yaml}]
         running: "sweeps/H4_confirm"
-        results: [results/sweeps/H4_confirm.md]
+        results: [results/sweeps/H4_confirm.picks.md, results/sweeps/H4_confirm.md]
 
   - id: phase1
     title: Phase 1 · 공정한 ablation

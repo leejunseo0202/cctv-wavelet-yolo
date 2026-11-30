@@ -1,19 +1,26 @@
 # Phase 0.5 / H4: confirm the top-2 recipes from H2+H3 before freezing configs/recipe.yaml.
-#   * extra seeds on the tuning model (YOLOv8n-P2)
+#   * three seeds on the tuning model (YOLOv8n-P2)
 #   * one run each for YOLOv8n (scratch) and the proposed model, to make sure the recipe
 #     does not favour one architecture.
-# Fill `set` of recipe A / B with the winners (only the keys that differ from configs/recipe.yaml).
+# Recipes A / B are picked automatically when the sweep starts (scripts/sweep.py pick_candidates):
+#   A = best H2 run + best H3 run; B = A with the less certain choice (smaller #1-#2 gap) swapped
+#   for its runner-up. The picks are frozen in results/sweeps/H4_confirm.picks.{json,md}.
+# Epochs stay at 30 like H2/H3, so the seed-0 run of a recipe that H2/H3 already trained is reused.
 name: H4_confirm
 data: data/splits/data_tune.yaml
 eval_split: val
 recipe: configs/recipe.yaml
-common: {epochs: 30}            # <- set epochs from H1
+common: {epochs: 30}
+candidates:
+  from: [configs/sweeps/H2_optim.yaml, configs/sweeps/H3_aug.yaml]
 runs:
-  - {name: A_p2_seed1, model: configs/yolov8n-p2.yaml, set: {seed: 1}}
-  - {name: A_p2_seed2, model: configs/yolov8n-p2.yaml, set: {seed: 2}}
-  - {name: A_v8n,      model: yolov8n.yaml,            set: {seed: 0}}
-  - {name: A_proposed, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}
-  - {name: B_p2_seed1, model: configs/yolov8n-p2.yaml, set: {seed: 1}}          # <- add recipe B keys
-  - {name: B_p2_seed2, model: configs/yolov8n-p2.yaml, set: {seed: 2}}          # <- add recipe B keys
-  - {name: B_v8n,      model: yolov8n.yaml,            set: {seed: 0}}          # <- add recipe B keys
-  - {name: B_proposed, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}  # <- add recipe B keys
+  - {name: A_p2_seed0, candidate: A, model: configs/yolov8n-p2.yaml, set: {seed: 0}, reuse_if_tested: true}
+  - {name: B_p2_seed0, candidate: B, model: configs/yolov8n-p2.yaml, set: {seed: 0}, reuse_if_tested: true}
+  - {name: A_p2_seed1, candidate: A, model: configs/yolov8n-p2.yaml, set: {seed: 1}}
+  - {name: B_p2_seed1, candidate: B, model: configs/yolov8n-p2.yaml, set: {seed: 1}}
+  - {name: A_p2_seed2, candidate: A, model: configs/yolov8n-p2.yaml, set: {seed: 2}}
+  - {name: B_p2_seed2, candidate: B, model: configs/yolov8n-p2.yaml, set: {seed: 2}}
+  - {name: A_v8n,      candidate: A, model: yolov8n.yaml,            set: {seed: 0}}
+  - {name: B_v8n,      candidate: B, model: yolov8n.yaml,            set: {seed: 0}}
+  - {name: A_proposed, candidate: A, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}
+  - {name: B_proposed, candidate: B, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}

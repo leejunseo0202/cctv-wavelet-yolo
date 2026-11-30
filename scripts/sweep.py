@@ -27,6 +27,7 @@ Results: results/sweeps/<name>.csv and .md (sorted by mAP50-95, then AP_small).
 
 import argparse
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -40,18 +41,118 @@ FIELDS = ["run", "model", "params", "epochs_done", "hours", "P", "R", "mAP50", "
           "AP", "AP50", "AP_small", "AP_medium", "AP_large", "AR100", "AR_small"]
 
 
-def load_sweep(path):
+def read_yaml(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def ranked(name):
+    return sorted(read_rows(name), key=lambda r: (r.get("mAP50_95", 0), r.get("AP_small", 0)), reverse=True)
+
+
+def _norm(d):
+    return {k: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v for k, v in d.items()}
+
+
+def effective(cfg, run_set):
+    """Full training arguments of a run: recipe < common < run set."""
+    base = read_yaml(cfg["recipe"]) if cfg.get("recipe") else {}
+    return _norm({**base, **(cfg.get("common") or {}), **run_set})
+
+
+def pick_candidates(cfg, freeze=True):
+    """Recipes A and B for a confirmation sweep (H4) from two finished sweeps.
+
+        candidates:
+          from: [configs/sweeps/H2_optim.yaml, configs/sweeps/H3_aug.yaml]
+
+    A = best run of the first sweep + best run of the second (their `set` keys).
+    B swaps in the runner-up of the less certain choice, i.e. the sweep whose #1 and
+    #2 are closer in mAP50-95. For each recipe the already trained seed-0 run with
+    exactly the same arguments is remembered (`tested`), so `reuse_if_tested` runs
+    take its scores instead of training it again. The picks are frozen in
+    results/sweeps/<name>.picks.json (+ .md), so a resumed sweep keeps them.
+    """
+    out_dir = os.path.join(ROOT, "results", "sweeps")
+    frozen = os.path.join(out_dir, f"{cfg['name']}.picks.json")
+    if os.path.exists(frozen):
+        with open(frozen, encoding="utf-8") as f:
+            return json.load(f)
+
+    srcs = []
+    for path in cfg["candidates"]["from"]:
+        scfg = read_yaml(path)
+        rows = ranked(scfg["name"])
+        if len(rows) < 2:
+            raise SystemExit(f"{scfg['name']}: need at least 2 scored runs to pick recipes, found {len(rows)}")
+        sets = {r["name"]: dict(r.get("set") or {}) for r in scfg["runs"]}
+        srcs.append({"cfg": scfg, "rows": rows, "sets": sets,
+                     "gap": rows[0]["mAP50_95"] - rows[1]["mAP50_95"]})
+    (s1, s2) = srcs
+
+    def combo(i, j):
+        return {**s1["sets"][s1["rows"][i]["run"]], **s2["sets"][s2["rows"][j]["run"]]}
+
+    unsure = 0 if s1["gap"] <= s2["gap"] else 1
+    picks = {
+        "A": {"set": combo(0, 0), "parts": [s1["rows"][0]["run"], s2["rows"][0]["run"]]},
+        "B": {"set": combo(1, 0) if unsure == 0 else combo(0, 1),
+              "parts": [s1["rows"][1 if unsure == 0 else 0]["run"], s2["rows"][1 if unsure == 1 else 0]["run"]]},
+        "unsure": srcs[unsure]["cfg"]["name"],
+        "gaps": {s["cfg"]["name"]: s["gap"] for s in srcs},
+    }
+    # seed-0 run that already trained exactly this recipe (same model, epochs, every argument)
+    h4_common = {k: v for k, v in (cfg.get("common") or {}).items()}
+    for key in ("A", "B"):
+        want = effective({"recipe": cfg.get("recipe"), "common": {**h4_common, "seed": 0}}, picks[key]["set"])
+        picks[key]["tested"] = None
+        for s in srcs:
+            for r in s["rows"]:
+                if effective(s["cfg"], s["sets"][r["run"]]) == want:
+                    picks[key]["tested"] = [s["cfg"]["name"], r["run"]]
+                    break
+            if picks[key]["tested"]:
+                break
+
+    if freeze:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(frozen, "w", encoding="utf-8") as f:
+            json.dump(picks, f, ensure_ascii=False, indent=1)
+        write_picks_md(cfg["name"], picks, srcs)
+    return picks
+
+
+def write_picks_md(name, picks, srcs):
+    s1, s2 = (s["cfg"]["name"] for s in srcs)
+    lines = [f"# {name} 레시피 자동 선택", "",
+             f"{s1}·{s2} 결과(S-tune, mAP50-95 순위)로 {name}에서 확인할 레시피 2개를 골랐습니다.", "",
+             "| 레시피 | 설정 | 조합 | seed 0 결과 |", "|---|---|---|---|"]
+    for key in ("A", "B"):
+        p = picks[key]
+        tested = "/".join(p["tested"]) + " 재사용" if p["tested"] else "새로 학습"
+        lines.append(f"| {key} | `{p['set']}` | {p['parts'][0]} + {p['parts'][1]} | {tested} |")
+    gaps = " · ".join(f"{k} {v * 100:.2f}%p" for k, v in picks["gaps"].items())
+    lines += ["", f"1·2위 차이: {gaps}. 차이가 더 작은 {picks['unsure']} 쪽이 덜 확실하므로, "
+                  f"B는 A에서 그 선택만 2위로 바꾼 레시피입니다."]
+    with open(os.path.join(ROOT, "results", "sweeps", f"{name}.picks.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def load_sweep(path, freeze=True):
     with open(path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
+    picks = pick_candidates(cfg, freeze) if cfg.get("candidates") else {}
     runs = []
     for r in cfg["runs"]:
-        params = {**(cfg.get("common") or {}), **(r.get("set") or {})}
+        cand = picks[r["candidate"]] if r.get("candidate") else None
+        params = {**(cfg.get("common") or {}), **(cand["set"] if cand else {}), **(r.get("set") or {})}
         runs.append({
             "name": r["name"],
             "model": r.get("model", cfg.get("model")),
             "recipe": r.get("recipe", cfg.get("recipe")),
             "params": params,
             "wavelet": {**(cfg.get("wavelet") or {}), **(r.get("wavelet") or {})},
+            "reuse": cand["tested"] if cand and r.get("reuse_if_tested") else None,
         })
     return cfg, runs
 
@@ -146,7 +247,7 @@ def write_results(name, rows):
 
 def main(args):
     os.chdir(ROOT)
-    cfg, runs = load_sweep(args.config)
+    cfg, runs = load_sweep(args.config, freeze=not args.dry_run)
     if args.only:
         runs = [r for r in runs if r["name"] in args.only]
     name = cfg["name"]
@@ -156,6 +257,14 @@ def main(args):
 
     n_scored = 0
     for run in runs:
+        if run["reuse"]:  # same recipe already trained at seed 0 in an earlier sweep: take its scores
+            src_name, src_run = run["reuse"]
+            src = [r for r in read_rows(src_name) if r["run"] == src_run]
+            print(f"\n[{name}/{run['name']}] reuse {src_name}/{src_run}" + ("" if src else " (not found)"))
+            if src and not args.dry_run:
+                upsert_result(name, {**src[0], "run": run["name"], "model": run["model"], "params": str(run["params"])})
+                n_scored += 1
+            continue
         run_dir = os.path.join(project, run["name"])
         marker = os.path.join(run_dir, ".train_done")
         last = os.path.join(run_dir, "weights", "last.pt")
