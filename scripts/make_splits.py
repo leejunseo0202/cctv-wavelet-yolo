@@ -12,6 +12,10 @@ Writes image lists and Ultralytics data yamls to <out>/ (absolute paths):
       small-object ratio. The chosen cameras are stored in --cameras-json; if
       that file exists it is reused, so the split is reproducible.
 
+  screen_{train,val,test}.txt + data_screen.yaml              (Phase 1-4)
+      The subset without the hold-out cameras; val = every k-th frame and
+      test = all of the official val without the hold-out cameras.
+
   tune_{train,val}.txt + data_tune.yaml                       (S-tune)
       For hyper-parameter and method-parameter selection only. Per camera,
       --tune-frac of its *dates* in the training split become tune-val; the
@@ -148,6 +152,21 @@ def main(args):
         **{s: os.path.join(args.out, f"holdout_{s}.txt") for s in ("train", "val", "test")},
     )
 
+    # screening split for Phase 1-4: the subset without the hold-out cameras, so every screening
+    # model can also be tested on (and observe) cameras it has never seen. val = every k-th frame of
+    # the official val without hold-out cameras (per-epoch validation); test = all of it (scoring).
+    s_train = make_subset(h_train, args.subset_frac)
+    s_val = make_subset(h_val, args.subset_frac)
+    for name, lst in (("train", s_train), ("val", s_val), ("test", h_val)):
+        write_list(os.path.join(args.out, f"screen_{name}.txt"), lst)
+    write_yaml(
+        os.path.join(args.out, "data_screen.yaml"), args.data_root, names,
+        **{s: os.path.join(args.out, f"screen_{s}.txt") for s in ("train", "val", "test")},
+    )
+    print(f"screen: train {len(s_train)}, val {len(s_val)}, test {len(h_val)} images")
+    if args.screen_only:
+        return
+
     # S-tune (T10)
     if os.path.exists(args.tune_json):
         with open(args.tune_json, encoding="utf-8") as f:
@@ -206,4 +225,6 @@ if __name__ == "__main__":
     p.add_argument("--tune-frac", type=float, default=0.1, help="fraction of each camera's dates for tune-val")
     p.add_argument("--tune-json", default="configs/splits/tune_dates.json")
     p.add_argument("--stats", default="results/phase0/splits.md")
+    p.add_argument("--screen-only", action="store_true",
+                   help="stop after the screening split (leaves the S-tune lists and the stats table alone)")
     main(p.parse_args())

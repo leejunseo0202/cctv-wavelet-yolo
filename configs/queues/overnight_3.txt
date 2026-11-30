@@ -1,0 +1,10 @@
+# After H4: gate G0.5 (automatic) -> Phase 1 seed 0 -> Phase 2 C1 (candidate regions on unseen
+# cameras from A1_s0) -> Phase 1 seeds 1-2 -> Phase 1 summary and gate G1 (automatic).
+# Started by a waiter on tmux session `queue2`:
+#   tmux new -d -s queue3 "while tmux has-session -t queue2 2>/dev/null; do sleep 60; done; bash scripts/run_queue.sh configs/queues/overnight_3.txt"
+python scripts/freeze_recipe.py
+python scripts/make_splits.py --screen-only
+python scripts/sweep.py configs/sweeps/A_ablation.yaml --only A0_s0 A1_s0 A2_s0 A3_s0 A4_s0 A5_s0 --device 0
+python scripts/pseudo_prior.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt --out results/phase2 --note "이 YOLO(Phase 1 A1_s0)는 학습 때 hold-out 카메라 14대를 전혀 보지 않았습니다. 실제로 새 카메라를 설치한 상황과 같은 조건입니다."
+python scripts/sweep.py configs/sweeps/A_ablation.yaml --device 0
+python scripts/phase1_summary.py

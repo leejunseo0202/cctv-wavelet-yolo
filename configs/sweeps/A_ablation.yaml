@@ -1,0 +1,28 @@
+# Phase 1: fair ablation with the frozen recipe (configs/recipe_final.yaml, gate G0.5).
+# Screening split = 1/5 subset without the 14 hold-out cameras (data_screen.yaml); scored on the
+# whole official val without those cameras (`test`). Seed 0 of every config runs first, so the
+# Phase 2 candidate-region check can start from A1_s0 before the extra seeds.
+#   A0 YOLOv8n (scratch) · A1 +P2 head · A2 +WTC whole image · A3 +WTC top 0.4 + ramp (course)
+#   A4 +per-camera ratio (fixed scene trainer) · A5 A3 without mosaic
+# A4 / A5 are variants of the horizontal band, which the candidate-region direction replaces
+# (Phase 4), so they get one seed; A0-A3 get three.
+name: A_ablation
+data: data/splits/data_screen.yaml
+eval_split: test
+recipe: configs/recipe_final.yaml
+common: {}
+runs:
+  - {name: A0_s0, model: yolov8n.yaml,                   set: {seed: 0}}
+  - {name: A1_s0, model: configs/yolov8n-p2.yaml,         set: {seed: 0}}
+  - {name: A2_s0, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 1.0, no_ramp: true}}
+  - {name: A3_s0, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4}}
+  - {name: A4_s0, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0}, wavelet: {split_ratio: 0.4, scene_priors: configs/scene_priors.json}}
+  - {name: A5_s0, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 0, mosaic: 0.0, close_mosaic: 0}, wavelet: {split_ratio: 0.4}}
+  - {name: A0_s1, model: yolov8n.yaml,                   set: {seed: 1}}
+  - {name: A1_s1, model: configs/yolov8n-p2.yaml,         set: {seed: 1}}
+  - {name: A2_s1, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 1}, wavelet: {split_ratio: 1.0, no_ramp: true}}
+  - {name: A3_s1, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 1}, wavelet: {split_ratio: 0.4}}
+  - {name: A0_s2, model: yolov8n.yaml,                   set: {seed: 2}}
+  - {name: A1_s2, model: configs/yolov8n-p2.yaml,         set: {seed: 2}}
+  - {name: A2_s2, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 2}, wavelet: {split_ratio: 1.0, no_ramp: true}}
+  - {name: A3_s2, model: configs/yolov8n-p2-wavelet.yaml, set: {seed: 2}, wavelet: {split_ratio: 0.4}}
