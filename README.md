@@ -129,6 +129,7 @@ CCTV-Wavelet-YOLO/
 │   ├── make_splits.py       # screening subset, 카메라 hold-out, 튜닝용(S-tune) 분할
 │   ├── sweep.py             # 학습 설정 격자 탐색 + S-tune 평가 (Phase 0.5)
 │   ├── scene_heatmaps.py    # 카메라별 2D 소형 객체 히트맵, 가로 split과 비교
+│   ├── pseudo_prior.py      # YOLO 관찰로 만든 카메라별 후보 영역 점검 (E0-7)
 │   ├── check_views.py       # 카메라별 날짜 간 화각 변화(PTZ) 점검
 │   ├── phase0_probe.py      # 학습된 모델의 웨이블릿 의존도 점검 (재학습 없음)
 │   ├── train.py             # baseline / proposed / ablation 학습
@@ -208,6 +209,7 @@ CCTV-Wavelet-YOLO/
 | E0-4 | `check_views.py` | 날짜별 화각 변화 (PTZ) | `results/phase0/views.csv` |
 | E0-5 | `train.py` | 1/5 subset이 전체 데이터 결과를 대표하는지 | `results/phase0/E0-5_*.csv` |
 | E0-6 | `make_splits.py` | 카메라 hold-out 분할과 통계 | `results/phase0/splits.md`, `configs/splits/holdout_cameras.json` |
+| E0-7 | `pseudo_prior.py` | hold-out 카메라의 첫 N장을 YOLO로 관찰해 만든 후보 영역이 이후 프레임의 객체를 몇 % 면적으로 담는지 (라벨 없는 prior) | `results/phase0/pseudo_prior/summary.md` |
 
 `outputs/`(히트맵 오버레이, 화각 비교 시트)에는 데이터셋 이미지가 들어가므로 커밋하지 않습니다.
 

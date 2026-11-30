@@ -99,6 +99,21 @@ stages:
         decide: "분할이 치우치지 않았는지"
         done: [{exists: results/phase0/splits.md}]
         results: [results/phase0/splits.md]
+      - id: E0-7
+        title: "E0-7 YOLO로 찾은 카메라별 후보 영역 (예비 점검)"
+        what: >-
+          hold-out 카메라 14대마다 시간순 첫 N장(50·200·1000)을 학습된 YOLO로 관찰해, 객체가 검출된 위치로 후보 영역
+          지도를 만듭니다. 그 뒤 프레임(가능하면 다른 날짜)의 정답 객체 90·95·99%를 담으려면 화면의 몇 %가 필요한지
+          잽니다. 정답 라벨로 만든 지도(상한)와 가로 split도 함께 비교합니다.
+        why: >-
+          연구의 중심 아이디어("카메라를 설치하면 처음 몇 분 동안 YOLO로 관찰해 객체가 나오는 영역을 정하고, 이후에는 그
+          영역만 탐지")가 성립하는지 학습 없이 먼저 확인합니다. 후보 영역이 화면의 작은 부분이어야 속도 이득이 생기고,
+          라벨 없이 YOLO 검출만으로 정답 라벨 수준의 영역을 얻어야 실제 CCTV에 쓸 수 있습니다.
+        decide: "후보 영역 방향의 가능성, 필요한 관찰 프레임 수"
+        done: [{exists: results/phase0/pseudo_prior/summary.md}]
+        running: "pseudo_prior"
+        results: [results/phase0/pseudo_prior/summary.md, results/phase0/pseudo_prior/coverage_all.png,
+                  results/phase0/pseudo_prior/coverage_small.png]
       - id: E0-5
         title: "E0-5 1/5 subset이 전체 데이터를 대표하는가"
         what: YOLOv8n을 1/5 subset과 전체 데이터로 각각 30 epoch 학습해 결과를 비교합니다.
@@ -178,7 +193,7 @@ stages:
     gate: G1
     gate_rule: >-
       WTC를 넣은 구성(A2·A3)이 P2 헤드만 넣은 구성(A1)보다 seed 표준편차 이상 좋아야 웨이블릿을 주 기여로 유지합니다.
-      아니면 prior를 P2 헤드의 연산 영역에 적용하는 방향으로 바꿉니다.
+      아니면 웨이블릿은 주 기여에서 빼고, Phase 4에서 후보 영역 안 추가 연산의 한 후보로만 비교합니다.
     steps:
       - id: A
         title: "A0~A5 구성 요소별 기여"
@@ -194,67 +209,111 @@ stages:
         results: [results/phase1/summary.md]
 
   - id: phase2
-    title: Phase 2 · 2D 장면 prior
+    title: Phase 2 · YOLO로 카메라별 후보 영역 찾기
     desc: >-
-      가로 split(화면 위쪽 띠)을 카메라별 2D 히트맵 마스크로 바꿉니다. 여기서 쓰는 prior는 학습 라벨로 만든
-      oracle이라, 2D prior로 얻을 수 있는 이득의 상한선입니다.
+      연구의 첫 번째 축입니다. 고정 CCTV에서는 객체가 도로 위 일부 영역에만 나옵니다. 카메라를 설치한 뒤 처음 N장을
+      YOLO로 관찰해 그 카메라의 후보 영역(객체가 나오는 곳)과 그 안의 소형 객체 영역(대부분 화면 위쪽 원경)을 한 번
+      정합니다. 라벨이 필요 없고, 추론할 때 추가 비용도 없습니다.
     gate: G2
-    gate_rule: B 계열 중 최고 성능이 A3·A4보다 AP_small에서 seed 표준편차 이상 높으면 2D prior를 채택합니다.
+    gate_rule: >-
+      학습 때 보지 못한 카메라에서, YOLO로 만든 후보 영역이 정답 라벨로 만든 영역(상한)과 비슷한 면적으로 이후 프레임의
+      객체를 담아야 합니다. 전체 객체 95%를 담는 면적이 화면의 절반보다 충분히 작고, 소형 객체 95%를 담는 면적이
+      가로 split보다 확실히 작으면 통과입니다.
     steps:
-      - id: B
-        title: "B1~B5 2D 마스크 방식 비교"
+      - id: C1
+        title: "C1 처음 보는 카메라에서 후보 영역 만들기"
         what: >-
-          B1 hard mask(임계값으로 0/1) · B2 soft mask(연속값을 그대로 곱함) · B3 크기와 무관하게 모든 객체 기준 마스크 ·
-          B4 증강(mosaic·뒤집기·확대)에 맞춰 마스크도 같이 변환 · B5 마스크 밖의 P2 헤드 예측 억제.
+          hold-out 카메라 14대를 뺀 데이터로 YOLOv8n-P2를 학습하고, 그 모델로 hold-out 카메라의 첫 N장(50·200·1000)을
+          관찰해 후보 영역을 만듭니다. 영역 지도를 만드는 방법(검출 중심점 / 박스 전체 면적, 신뢰도 임계값, 흐림 정도)도
+          비교합니다.
         why: >-
-          논문의 새 기여(Q2)입니다. 객체가 실제로 나오는 영역에만 고주파(웨이블릿) 정보를 더하면, 같은 연산으로 소형
-          객체를 더 잘 잡는다는 가설을 검증합니다.
-        decide: "게이트 G2: 2D prior 채택 여부와 방식"
+          E0-7 예비 점검에 쓴 모델은 학습 때 hold-out 카메라의 다른 프레임을 봤기 때문에 결과가 낙관적입니다. 실제 상황처럼
+          처음 보는 카메라에서도 원경의 작은 객체를 놓치지 않고 영역을 찾는지 확인해야 합니다.
+        decide: "게이트 G2: 후보 영역 방식과 관찰 프레임 수 N"
         done: [{exists: results/phase2/summary.md}]
-        running: "sweeps/B_|phase2"
+        running: "phase2|pseudo_prior"
         results: [results/phase2/summary.md]
+      - id: C1b
+        title: "C1b 화각 변화 감지와 영역 다시 만들기"
+        what: >-
+          E0-4에서 화각이 바뀐 카메라·날짜 52개를 대상으로, 영역 밖 검출이 늘거나 영상이 크게 달라지면 다시 관찰해 영역을
+          새로 만드는 규칙을 시험합니다.
+        why: >-
+          664개 카메라·날짜 중 52개(카메라 27대)에서 화각이 바뀌었습니다. 영역을 한 번만 정하면 이런 카메라에서 객체를
+          놓치므로, 언제 다시 관찰할지 정하는 규칙이 있어야 실제로 쓸 수 있습니다.
+        decide: "재관찰 규칙"
+        done: [{exists: results/phase2/ptz.md}]
+        running: "phase2_ptz"
+        results: [results/phase2/ptz.md]
 
   - id: phase3
-    title: Phase 3 · 라벨 없는 prior와 일반화
+    title: Phase 3 · 후보 영역만 탐지 (속도)
     desc: >-
-      실제로 새 CCTV를 설치하면 그 카메라의 라벨이 없습니다. 라벨 없이 prior를 얻을 수 있는지, 처음 보는 카메라에서도
-      효과가 유지되는지 확인합니다(Q3).
+      연구의 두 번째 축입니다. 후보 영역 밖은 탐지하지 않아 실제 연산과 지연시간을 줄입니다. 지금 구조는 영역 밖을 0으로
+      채울 뿐 연산량은 그대로라서, 개별연구 모델이 YOLOv8n보다 GPU 기준 약 31% 느렸습니다.
+    gate: G3
+    gate_rule: >-
+      같은 정확도(mAP50-95 손실 0.5%p 이내)에서 실제 지연시간이 줄어야 합니다. YOLOv8n-P2 대비 빨라지면 통과,
+      YOLOv8n보다도 빠르면서 AP_small이 높으면 "YOLO보다 빠르고 정확한" 목표를 달성한 것입니다.
     steps:
-      - id: C
-        title: "C1~C4 pseudo-prior와 일반화"
+      - id: D
+        title: "D1~D3 영역 제한 탐지와 속도"
         what: >-
-          C1 사전학습 검출기로 라벨 없는 프레임(50·200·1000장)을 추론해 만든 pseudo-prior · C2 hold-out 카메라 14대에서
-          prior 없음 / 가로 split / pseudo-prior / oracle 비교 · C3 외부 데이터셋(Scenes100, UA-DETRAC) ·
-          C4 관찰한 프레임 수에 따른 성능 수렴 곡선.
+          D1 입력 단계: 후보 영역을 덮는 타일만 잘라 탐지 · D2 특징 단계: 전체 프레임을 가볍게 보고, 연산이 큰 P2 헤드는
+          소형 객체 영역 타일에서만 계산 · D3 영역 임계값을 바꿔 가며 정확도-속도 곡선을 그려 YOLOv8n, YOLOv8n-P2,
+          YOLO11n과 비교.
         why: >-
-          oracle prior만으로는 실제로 쓸 수 없습니다. "설치 후 몇 분만 관찰하면 충분한가"가 실제 CCTV 적용의 핵심
-          질문이고, 다른 데이터셋에서도 통해야 일반적인 방법이라고 말할 수 있습니다.
-        decide: "라벨 없는 적용 가능성, 필요한 관찰 시간"
+          연구 목표가 "YOLO보다 빠르고 정확한" 방법입니다. E0-7에서 소형 객체 95%가 화면 약 8% 안에 있었으므로, 비싼 연산을
+          그 부분에만 쓰면 큰 속도 이득을 기대할 수 있습니다. P2 헤드가 연산 증가(8.1 → 12.2 GFLOPs)의 주원인이라 D2가
+          특히 중요합니다.
+        decide: "게이트 G3: 영역 제한 방식, 속도를 주장할 수 있는지"
         done: [{exists: results/phase3/summary.md}]
-        running: "phase3"
+        running: "phase3|benchmark_fps"
         results: [results/phase3/summary.md]
 
   - id: phase4
-    title: Phase 4 · 효율 (실제 속도)
+    title: Phase 4 · 후보 영역 안 소형 객체 보강 (정확도)
     desc: >-
-      prior로 연산할 영역을 줄여 실제로 빨라지는지 확인합니다(Q4). 지금 구조는 마스크 밖을 0으로 채울 뿐 연산량은
-      그대로라서, 제안 모델이 YOLOv8n보다 GPU 기준 약 31% 느립니다.
+      연구의 세 번째 축으로, 개별연구의 "상단 몇 %에 추가 연산"을 이어받습니다. 추가 연산(웨이블릿 고주파 특징, P2 헤드)을
+      가로 띠 대신 후보 영역 안의 소형 객체 영역에만 넣습니다. E0-3·E0-7에서 같은 소형 객체를 담는 데 가로 split보다
+      훨씬 작은 면적이면 충분했습니다.
+    gate: G4
+    gate_rule: >-
+      추가 연산을 넣은 구성이 넣지 않은 구성보다 AP_small에서 seed 표준편차 이상 높아야 채택합니다. Phase 1(G1)에서
+      웨이블릿 기여가 없으면 웨이블릿 대신 P2 헤드·고해상도 특징을 그 영역에 집중하는 쪽으로 바꿉니다.
     steps:
-      - id: D
-        title: "D1~D3 sparse 연산과 속도"
+      - id: B
+        title: "B1~B5 추가 연산 영역 비교"
         what: >-
-          D1 마스크 안의 타일만 골라 WTC 계산(gather → 계산 → scatter) · D2 마스크 밖에서는 P2 헤드 연산 생략 ·
-          D3 마스크 임계값을 바꿔 가며 정확도-속도 곡선을 그려 YOLOv8n, YOLOv8n-P2, YOLO11n과 비교.
+          B1 가로 split(개별연구 방식) · B2 YOLO로 찾은 소형 객체 영역(hard mask) · B3 같은 영역의 soft mask ·
+          B4 증강(mosaic·뒤집기·확대)에 맞춰 마스크도 같이 변환 · B5 영역 밖의 P2 헤드 예측 억제.
         why: >-
-          연구 목표가 "YOLO보다 빠르고 정확한" 방법입니다. 정확도만 높고 느리면 목표의 절반만 이룬 셈이라, 실제 지연시간을
-          줄여야 합니다. P2 헤드가 연산 증가(8.1 → 12.2 GFLOPs)의 주원인이라 D2가 특히 중요합니다.
-        decide: "속도까지 주장할 수 있는지"
+          같은 추가 연산이라도 소형 객체가 실제로 나오는 곳에만 쓰면 더 적은 연산으로 소형 객체를 더 잘 잡는다는 가설을
+          검증합니다. 영역은 Phase 2의 라벨 없는 방식으로 만든 것을 씁니다.
+        decide: "게이트 G4: 추가 연산의 종류와 적용 영역"
         done: [{exists: results/phase4/summary.md}]
-        running: "phase4|benchmark_fps"
+        running: "sweeps/B_|phase4"
         results: [results/phase4/summary.md]
 
   - id: phase5
-    title: Phase 5 · 최종 비교
+    title: Phase 5 · 일반화
+    desc: 처음 보는 카메라와 다른 데이터셋에서도 같은 효과가 나는지 확인합니다(Q3).
+    steps:
+      - id: C2
+        title: "C2~C4 hold-out 카메라 · 외부 데이터셋 · 관찰 시간"
+        what: >-
+          C2 hold-out 카메라 14대에서 영역 없음 / 가로 split / YOLO 후보 영역 / 정답 라벨 영역 비교 · C3 외부 데이터셋
+          (Scenes100, UA-DETRAC) · C4 관찰 프레임 수에 따른 성능 수렴 곡선.
+        why: >-
+          "설치 후 몇 분만 관찰하면 충분한가"가 실제 CCTV 적용의 핵심 질문이고, 다른 데이터셋에서도 통해야 일반적인
+          방법이라고 말할 수 있습니다.
+        decide: "일반화 주장 범위, 필요한 관찰 시간"
+        done: [{exists: results/phase5/summary.md}]
+        running: "phase5"
+        results: [results/phase5/summary.md]
+
+  - id: phase6
+    title: Phase 6 · 최종 비교
     desc: 정해진 레시피와 최종 구성으로 전체 데이터에서 학습해 논문의 최종 표를 만듭니다.
     steps:
       - id: F
@@ -266,6 +325,6 @@ stages:
           지금까지의 결과는 1/5 subset(screening)에서 나온 것입니다. 전체 데이터에서 같은 결론이 나오는지 확인하고
           논문에 실을 최종 수치를 만듭니다.
         decide: "논문 최종 표"
-        done: [{exists: results/phase5/summary.md}]
-        running: "phase5"
-        results: [results/phase5/summary.md]
+        done: [{exists: results/phase6/summary.md}]
+        running: "phase6"
+        results: [results/phase6/summary.md]
