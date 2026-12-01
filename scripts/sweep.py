@@ -240,7 +240,7 @@ def write_results(name, rows):
         w.writeheader()
         w.writerows(rows)
     ranked = sorted(rows, key=lambda r: (r.get("mAP50_95", 0), r.get("AP_small", 0)), reverse=True)
-    lines = [f"# {name} (S-tune, ranked by mAP50-95 then AP_small)", "",
+    lines = [f"# {name} (ranked by mAP50-95 then AP_small)", "",
              "| # | run | params | epochs | h | mAP50 | mAP50-95 | AP_small | AP_medium | AP_large |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for i, r in enumerate(ranked, 1):
@@ -264,6 +264,7 @@ def main(args):
     os.makedirs(log_dir, exist_ok=True)
 
     n_scored = 0
+    scored_before = {r["run"] for r in read_rows(name)}  # a later sweep call (e.g. the remaining seeds) skips these
     for run in runs:
         if run["reuse"]:  # same recipe already trained at seed 0 in an earlier sweep: take its scores
             src_name, src_run = run["reuse"]
@@ -276,6 +277,10 @@ def main(args):
         run_dir = os.path.join(project, run["name"])
         marker = os.path.join(run_dir, ".train_done")
         last = os.path.join(run_dir, "weights", "last.pt")
+        if os.path.exists(marker) and not args.eval_only and run["name"] in scored_before:
+            print(f"[{name}/{run['name']}] already trained and scored, skipped (--eval-only re-scores)")
+            n_scored += 1
+            continue
 
         if not args.eval_only and not os.path.exists(marker):
             cmd = train_cmd(cfg, run, project, args.device, resume_from=last if os.path.exists(last) else None)

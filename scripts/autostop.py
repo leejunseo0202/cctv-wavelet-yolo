@@ -26,7 +26,8 @@ from datetime import datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KST = timezone(timedelta(hours=9))
 BUSY_PATTERN = (r"scripts/(train|sweep|phase0_probe|run_phase0|run_queue|scene_heatmaps|check_views|evaluate|make_splits"
-                r"|compute_scene_priors|setup_server|prepare_dataset|benchmark_fps|size_recall)")
+                r"|compute_scene_priors|setup_server|prepare_dataset|benchmark_fps|size_recall|pseudo_prior|region_detect"
+                r"|build_region_masks|size_threshold|freeze_recipe|phase\d_summary)")
 
 
 def gpu_util():
