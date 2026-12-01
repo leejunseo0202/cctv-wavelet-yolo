@@ -116,7 +116,7 @@ def main():
     g = ["# 게이트 G4 판단 (자동, scripts/phase4_summary.py)", "", "결론: " + head, "",
          "| 비교 | 지표 | 차이 | 기준 (seed sd) | 판단 |", "|---|---|---|---|---|", *rows, "",
          "B1은 개별연구의 장면별 기록을 증강과 함께 움직인 띠로, A4(같은 기록, 위치 어긋남)와 비교하면 정렬의 효과, B3과 비교하면 띠와 2D 영역의 차이를 봅니다. B4는 마스크를 증강과 함께 움직이는 것이 필요한지 보는 대조군입니다(B3과 비교). B3p64는 영역을 만드는 객체 기준을 "
-         "40px 대신 64px로 넓힌 비교입니다(E0-8: P2 이득이 92px까지 남음, seed 1개라 B3 seed 표준편차로 판단). "
+         "40px 대신 64px로 넓힌 비교입니다(E0-8: P2 이득이 92px까지 남음). "
          "상세 표: results/phase4/summary.md"]
     os.makedirs("results/gates", exist_ok=True)
     with open("results/gates/G4.md", "w", encoding="utf-8") as f:
