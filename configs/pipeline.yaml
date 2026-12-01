@@ -215,7 +215,7 @@ stages:
         what: >-
           A0 YOLOv8n(처음부터 학습) · A1 +P2 헤드 · A2 +WTC 전체 영역 · A3 +WTC 가로 split 0.4 + 램프(개별연구 방식) ·
           A4 +카메라별 ratio(고친 코드) · A5 A3에서 mosaic 끔. 학습은 1/5 subset에서 hold-out 카메라 14대를 뺀 screen
-          분할로, 평가는 hold-out 카메라를 뺀 공식 val 전체로 합니다. A0~A3은 seed 3개, 가로 띠 변형인 A4·A5는 seed 1개입니다.
+          분할로, 평가는 hold-out 카메라를 뺀 공식 val 전체로 합니다. 모든 구성을 seed 3개로 돌립니다(A5는 mosaic이 상위 40% 방식을 망치는지, A4는 Phase 4 B1과 짝을 이뤄 정렬의 효과를 봅니다).
           G0.5 레시피 확정 → 모든 구성 seed 0 → (Phase 2 C1) → seed 1·2 → 요약·G1 판단까지 자동으로 이어집니다.
         why: >-
           개별연구 Proposed는 P2 헤드와 웨이블릿을 함께 넣어서, 성능 향상이 어느 쪽 덕분인지 알 수 없었습니다(Q1).
