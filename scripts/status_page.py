@@ -6,7 +6,7 @@
 Shows the whole experiment sequence from configs/pipeline.yaml: every stage and
 step with its state and percentage, and per step a [내용] button (what is done,
 why, what it decides) and a [결과] button (result tables / figures, sweep
-progress). The side column shows auto-stop, server load, recent training runs
+progress, per-epoch validation metrics of every run). The side column shows auto-stop, server load, recent training runs
 and the newest log. States are derived from result files and running
 processes, so the page needs no bookkeeping. Opened panels and the scroll
 position survive the 30 s auto-refresh. The page only reads files; nothing on
@@ -96,6 +96,12 @@ img{max-width:100%;border-radius:8px;background:#fff;margin-top:6px}
 details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 18px;margin:0 0 14px}
 summary{cursor:pointer;font-weight:600}
 .proc{font-size:13px;color:var(--mut);margin-top:4px;word-break:break-all}
+.panel details{margin:8px 0;padding:8px 12px;border-radius:10px}
+.panel details>summary{font-size:14px}
+.panel details table{font-size:13px}
+td.best{font-weight:700;color:var(--ok)}
+tr.mos td{border-top:2px dashed var(--line)}
+table.num td:nth-child(2),table.num th:nth-child(2){text-align:right}
 """
 # panel toggles; open panels and the scroll position are kept across the auto-refresh
 JS = """
@@ -111,6 +117,15 @@ document.addEventListener('click',e=>{const b=e.target.closest('button.tg[data-t
   openSet.has(t)?openSet.delete(t):openSet.add(t);
   sessionStorage.setItem(KEY,JSON.stringify([...openSet]));apply();});
 apply();
+// per-epoch tables: open <details> survive the refresh; per-run tables are fetched when opened
+const DKEY='exp-status-det';
+const openDet=new Set(JSON.parse(sessionStorage.getItem(DKEY)||'[]'));
+function load(d){if(d.dataset.src&&!d.dataset.done){d.dataset.done=1;
+  fetch(d.dataset.src).then(r=>r.text()).then(h=>{d.querySelector('.body').innerHTML=h;});}}
+document.querySelectorAll('details[id]').forEach(d=>{
+  if(openDet.has(d.id)){d.open=true;load(d);}
+  d.addEventListener('toggle',()=>{d.open?openDet.add(d.id):openDet.delete(d.id);
+    sessionStorage.setItem(DKEY,JSON.stringify([...openDet]));if(d.open)load(d);});});
 const y=sessionStorage.getItem('exp-status-y');if(y!==null)window.scrollTo(0,+y);
 setTimeout(()=>{sessionStorage.setItem('exp-status-y',window.scrollY);location.reload();},%d000);
 """ % REFRESH_S
@@ -327,6 +342,103 @@ def sweep_detail_html(d):
 
 
 
+def read_curve(run_dir):
+    """Per-epoch validation metrics of one Ultralytics run (results.csv), [] if there is none."""
+    p = os.path.join(run_dir, "results.csv")
+    if not os.path.exists(p):
+        return []
+    with open(p, newline="") as f:
+        rows = [{k.strip(): v.strip() for k, v in r.items()} for r in csv.DictReader(f)]
+
+    def num(r, k):
+        try:
+            return float(r.get(k) or "nan")
+        except ValueError:
+            return float("nan")
+
+    out, best = [], 0.0
+    for r in rows:
+        m95 = num(r, "metrics/mAP50-95(B)")
+        best = max(best, m95) if m95 == m95 else best
+        out.append({"epoch": int(num(r, "epoch")), "P": num(r, "metrics/precision(B)"), "R": num(r, "metrics/recall(B)"),
+                    "m50": num(r, "metrics/mAP50(B)"), "m95": m95, "best": best,
+                    "tl": num(r, "train/box_loss"), "vl": num(r, "val/box_loss")})
+    return out
+
+
+def mosaic_off_epoch(run_dir):
+    """First epoch trained without mosaic (close_mosaic), or None."""
+    a = os.path.join(run_dir, "args.yaml")
+    if not os.path.exists(a):
+        return None
+    args = yaml.safe_load(open(a, encoding="utf-8")) or {}
+    ep, close = int(args.get("epochs") or 0), int(args.get("close_mosaic") or 0)
+    return ep - close + 1 if args.get("mosaic", 1.0) and 0 < close < ep else None
+
+
+def epochs_compare_html(d):
+    """Epoch x run table of the validation mAP50-95 of every run of a sweep, plus lazy per-run tables."""
+    curves = {}
+    for r in d["runs"]:
+        c = read_curve(rel(f"runs/sweeps/{d['name']}/{r['name']}"))
+        if c:
+            curves[r["name"]] = c
+    if not curves:
+        return ""
+    names = list(curves)
+    n = max(len(c) for c in curves.values())
+    best_ep = {k: max(c, key=lambda x: x["m95"])["epoch"] for k, c in curves.items()}
+    moff = mosaic_off_epoch(rel(f"runs/sweeps/{d['name']}/{names[0]}"))
+    head = "<tr><th>epoch</th>" + "".join(f"<th>{esc(k)}</th>" for k in names) + "</tr>"
+    body = []
+    for i in range(n):
+        cells = []
+        for k in names:
+            c = curves[k]
+            if i < len(c):
+                cls = ' class="best"' if c[i]["epoch"] == best_ep[k] else ""
+                cells.append(f"<td{cls}>{c[i]['m95']:.4f}</td>")
+            else:
+                cells.append("<td></td>")
+        mos = ' class="mos"' if moff and i + 1 == moff else ""
+        body.append(f"<tr{mos}><td>{i + 1}</td>{''.join(cells)}</tr>")
+    note = (f'<div class="mut">검증셋 mAP50-95 (Ultralytics, 학습 중 매 epoch). 초록 굵은 글씨 = 실행별 최고 epoch'
+            + (f", 점선 = mosaic을 끈 첫 epoch({moff})" if moff else "") + ". 최종 점수(COCO)는 위 표.</div>")
+    out = [f'<details id="ep-{esc(d["name"])}"><summary>에포크별 mAP50-95 비교 (실행 {len(names)}개)</summary>'
+           f'{note}<div class="scroll"><table class="num">{head}{"".join(body)}</table></div></details>']
+    for k in names:
+        c = curves[k]
+        b = max(c, key=lambda x: x["m95"])
+        src = "/epochs?r=" + urllib.parse.quote(f"{d['name']}/{k}")
+        out.append(f'<details id="ep-{esc(d["name"])}-{esc(k)}" data-src="{src}"><summary>{esc(k)} 에포크별 상세 · '
+                   f'{len(c)} epoch · 최고 mAP50-95 {b["m95"]:.4f} ({b["epoch"]} epoch)</summary>'
+                   f'<div class="body mut">불러오는 중…</div></details>')
+    return "".join(out)
+
+
+def run_epochs_html(sweep_run):
+    """Full per-epoch table of runs/sweeps/<sweep>/<run> (served lazily at /epochs)."""
+    base = os.path.realpath(rel("runs/sweeps"))
+    d = os.path.realpath(os.path.join(base, sweep_run))
+    if not d.startswith(base + os.sep):
+        return '<p class="mut">잘못된 경로</p>'
+    c = read_curve(d)
+    if not c:
+        return '<p class="mut">아직 기록이 없습니다.</p>'
+    moff = mosaic_off_epoch(d)
+    bi = max(range(len(c)), key=lambda i: c[i]["m95"])
+    head = ("<tr><th>epoch</th><th>P</th><th>R</th><th>mAP50</th><th>mAP50-95</th><th>최고 mAP50-95</th>"
+            "<th>학습 box loss</th><th>검증 box loss</th></tr>")
+    rows = []
+    for i, x in enumerate(c):
+        mos = ' class="mos"' if moff and x["epoch"] == moff else ""
+        b = ' class="best"' if i == bi else ""
+        rows.append(f"<tr{mos}><td>{x['epoch']}</td><td>{x['P']:.4f}</td><td>{x['R']:.4f}</td><td>{x['m50']:.4f}</td>"
+                    f"<td{b}>{x['m95']:.4f}</td><td>{x['best']:.4f}</td><td>{x['tl']:.4f}</td><td>{x['vl']:.4f}</td></tr>")
+    note = f'<div class="mut">점선 = mosaic을 끈 첫 epoch({moff})</div>' if moff else ""
+    return f'{note}<div class="scroll"><table class="num">{head}{"".join(rows)}</table></div>'
+
+
 def section_runs(limit=6):
     files = sorted(glob.glob(rel("runs/**/results.csv"), recursive=True), key=os.path.getmtime, reverse=True)[:limit]
     if not files:
@@ -450,7 +562,7 @@ def step_content(t):
 def step_results(t):
     body = ""
     if t.get("detail") and t["state"] != "wait":
-        body += sweep_detail_html(t["detail"])
+        body += sweep_detail_html(t["detail"]) + epochs_compare_html(t["detail"])
     body += "".join(render_result(p) for p in t.get("results") or [])
     return body
 
@@ -553,6 +665,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/file":
             return self.send_file(urllib.parse.parse_qs(url.query).get("p", [""])[0])
+        if url.path == "/epochs":
+            r = urllib.parse.parse_qs(url.query).get("r", [""])[0]
+            return self.reply(200, "text/html; charset=utf-8", run_epochs_html(r).encode("utf-8"))
         self.reply(200, "text/html; charset=utf-8", page().encode("utf-8"))
 
     def send_file(self, path):
