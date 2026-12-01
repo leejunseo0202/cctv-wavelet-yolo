@@ -18,6 +18,13 @@ many of the small ground-truth objects in --check-list fall inside each
 camera's hard mask, and how much of the frame the mask covers.
 
     python scripts/build_region_masks.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt
+
+--from-priors instead turns the course project's per-scene record (configs/scene_priors.json:
+camera -> 95th percentile of the small boxes' bottom edge, from the training labels) into
+per-camera band masks with the course ramp (1 at the top -> 0 at the recorded line), so the
+recorded band can travel with augmentation in training (ablation B1). No detector is run.
+
+    python scripts/build_region_masks.py --from-priors configs/scene_priors.json --out results/phase4/record
 """
 
 import argparse
@@ -71,8 +78,31 @@ def region(pts, gw, gh, sigma, target, dilate):
     return hard, soft
 
 
+def from_priors(args):
+    gw, gh = args.grid
+    with open(args.from_priors, encoding="utf-8") as f:
+        priors = json.load(f)
+    masks = {cam: band(gw, gh, float(r), True) for cam, r in priors.items()}
+    masks[DEFAULT_KEY] = band(gw, gh, args.band, True)
+    os.makedirs(args.out, exist_ok=True)
+    np.savez_compressed(os.path.join(args.out, "masks_soft.npz"),
+                        **{k: np.round(v * 255).astype(np.uint8) for k, v in masks.items()})
+    r = np.array(list(priors.values()), float)
+    lines = ["# 개별연구 장면별 기록으로 만든 띠 마스크 (Phase 4 B1)", "",
+             f"`{args.from_priors}`의 카메라 {len(priors)}대 비율(소형 객체 아래 경계의 95백분위, 학습 라벨)로 카메라마다 "
+             "위쪽 띠를 만들었습니다. 띠 안은 위 1 → 기록선 0의 램프(개별연구와 같음)이고, 기록이 없는 카메라는 "
+             f"위 {args.band:.0%} 띠를 씁니다. 학습 때 마스크는 이미지와 함께 증강됩니다.", "",
+             f"- 기록선 평균 {r.mean() * 100:.1f}% (최소 {r.min() * 100:.1f}%, 최대 {r.max() * 100:.1f}%)",
+             f"- 마스크 평균 면적(램프 가중) {np.mean([m.mean() for k, m in masks.items() if k != DEFAULT_KEY]) * 100:.1f}%"]
+    with open(os.path.join(args.out, "masks.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
 def main(args):
     os.chdir(_bootstrap.ROOT)
+    if args.from_priors:
+        return from_priors(args)
     gw, gh = args.grid
     pool = load_pool(args.lists)
     obs = {c: v[: args.n_obs] for c, v in pool.items()}
@@ -160,7 +190,8 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--weights", required=True, help="observer detector (never sees labels here)")
+    p.add_argument("--weights", help="observer detector (never sees labels here)")
+    p.add_argument("--from-priors", default=None, help="camera -> split ratio json (course record); no detector")
     p.add_argument("--lists", nargs="+", default=["data/splits/screen_train.txt", "data/splits/holdout_test.txt"],
                    help="image lists; each camera is observed on its first frames in time order")
     p.add_argument("--check-list", nargs="*", default=["data/splits/screen_test.txt"],
@@ -179,4 +210,7 @@ if __name__ == "__main__":
     p.add_argument("--sigma", type=float, default=2.0)
     p.add_argument("--small-px", type=float, default=DEFAULT_SMALL_PX)
     p.add_argument("--out", default="results/phase4")
-    main(p.parse_args())
+    a = p.parse_args()
+    if not a.weights and not a.from_priors:
+        p.error("--weights or --from-priors is required")
+    main(a)
