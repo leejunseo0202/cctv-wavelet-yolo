@@ -4,6 +4,7 @@
 #   tmux new -d -s queue4 "while tmux has-session -t queue3 2>/dev/null; do sleep 60; done; bash scripts/run_queue.sh configs/queues/overnight_4.txt"
 python scripts/region_detect.py --v8n runs/sweeps/A_ablation/A0_s0/weights/best.pt --p2 runs/sweeps/A_ablation/A1_s0/weights/best.pt
 python scripts/build_region_masks.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt
-python scripts/sweep.py configs/sweeps/B_region.yaml --only B2_s0 B3_s0 B4_s0 --device 0
+python scripts/build_region_masks.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt --small-px 64 --out results/phase4/px64
+python scripts/sweep.py configs/sweeps/B_region.yaml --only B2_s0 B3_s0 B4_s0 B3p64_s0 --device 0
 python scripts/sweep.py configs/sweeps/B_region.yaml --device 0
 python scripts/phase4_summary.py

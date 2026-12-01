@@ -11,6 +11,8 @@ Afterwards every frame is processed only inside that region:
                          (less empty road side) — two forward passes
   D2  casc@t             light model (YOLOv8n) on the candidate rectangle +
                          P2 model only on the small-object rectangle
+      casc_<px>@t        the same with the small-object box built from detections up to
+                         --alt-small-px (E0-8: the P2 gain lasts beyond the 40 px definition)
   (B) zoom               P2 model on the whole frame + the small-object
                          rectangle again at 2x (more compute, for accuracy)
   ref full_<model>       whole frame (the usual way)
@@ -190,6 +192,11 @@ def main(args):
         reg["small"] = one_rect(sel, W, H, args.margin) if len(sel) >= args.min_small \
             else [[0, 0, W, int(math.ceil(args.band * H / S)) * S]]
         reg["small_fallback"] = len(sel) < args.min_small
+        for px in args.alt_small_px:
+            da = d[small_mask(d, px)] if len(d) else d
+            sel = select(da, args.small_target)
+            reg[f"small{px:g}"] = one_rect(sel, W, H, args.margin) if len(sel) >= args.min_small \
+                else [[0, 0, W, int(math.ceil(args.band * H / S)) * S]]
         regions[cam] = reg
 
     v8n, p2 = Runner(args.v8n, device, args.conf, half), Runner(args.p2, device, args.conf, half)
@@ -200,6 +207,8 @@ def main(args):
         configs[f"crop_p2@{k}"] = lambda r, k=k: [(p2, r[f"one@{k}"], 1)]
         configs[f"band2_p2@{k}"] = lambda r, k=k: [(p2, r[f"two@{k}"], 1)]
         configs[f"casc@{k}"] = lambda r, k=k: [(v8n, r[f"one@{k}"], 1), (p2, r["small"], 1)]
+        for px in args.alt_small_px:
+            configs[f"casc_{px:g}@{k}"] = lambda r, k=k, px=px: [(v8n, r[f"one@{k}"], 1), (p2, r[f"small{px:g}"], 1)]
     configs["zoom"] = lambda r: [(p2, [full], 1), (p2, r["small"], 2)]
 
     preds = defaultdict(list)
@@ -276,7 +285,9 @@ def write_summary(args, rows, cams, regions, ev, ev_other):
         desc[f"crop_v8n@{k}"] = f"YOLOv8n, 후보 영역 1개 사각형({cov})"
         desc[f"crop_p2@{k}"] = f"YOLOv8n-P2, 후보 영역 1개 사각형({cov})"
         desc[f"band2_p2@{k}"] = f"YOLOv8n-P2, 후보 영역 2개 사각형({cov})"
-        desc[f"casc@{k}"] = f"YOLOv8n 후보 영역({cov}) + P2는 소형 영역에서만"
+        desc[f"casc@{k}"] = f"YOLOv8n 후보 영역({cov}) + P2는 소형(≤{args.small_px:g}px) 영역에서만"
+        for px in args.alt_small_px:
+            desc[f"casc_{px:g}@{k}"] = f"YOLOv8n 후보 영역({cov}) + P2는 ≤{px:g}px 객체 영역에서만"
     fb = sum(regions[c]["small_fallback"] for c in cams)
     lines = ["# Phase 3 · 후보 영역만 탐지 (속도)", "",
              f"hold-out 카메라 {len(cams)}대(학습 때 보지 않음). 카메라마다 시간순 첫 {args.n_obs}장을 P2 모델로 전체 화면 "
@@ -357,6 +368,8 @@ if __name__ == "__main__":
     p.add_argument("--max-eval", type=int, default=300, help="evaluation frames per camera (evenly spaced)")
     p.add_argument("--min-eval-frames", type=int, default=50)
     p.add_argument("--small-px", type=float, default=DEFAULT_SMALL_PX)
+    p.add_argument("--alt-small-px", type=float, nargs="*", default=[64],
+                   help="extra size limits for the P2 box of the cascade (E0-8: P2 still helps up to ~92 px)")
     p.add_argument("--device", default="0")
     p.add_argument("--out", default="results/phase3")
     main(p.parse_args())

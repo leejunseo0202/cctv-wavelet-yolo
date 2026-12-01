@@ -22,7 +22,7 @@ import _bootstrap  # noqa: F401
 ROOT = _bootstrap.ROOT
 NAMES = {"A1": "추가 연산 없음 (YOLOv8n-P2)", "A3": "B1 가로 띠 0.4 + 램프 (개별연구)",
          "B2": "YOLO 소형 영역 hard 마스크", "B3": "YOLO 소형 영역 soft 마스크",
-         "B4": "soft 마스크, 증강을 따라가지 않음"}
+         "B4": "soft 마스크, 증강을 따라가지 않음", "B3p64": "B3과 같고, 영역을 ≤64px 객체로 만듦"}
 METRICS = ("mAP50", "mAP50_95", "AP_small", "AP_medium", "AP_large")
 
 
@@ -40,7 +40,7 @@ def groups(path, pattern):
 def main():
     os.chdir(ROOT)
     by = {**groups("results/sweeps/A_ablation.csv", r"(A[13])_s\d+$"),
-          **groups("results/sweeps/B_region.csv", r"(B\d)_s\d+$")}
+          **groups("results/sweeps/B_region.csv", r"(B\d(?:p\d+)?)_s\d+$")}
 
     def agg(cfg, k):
         v = [float(r[k]) for r in by[cfg]]
@@ -59,7 +59,7 @@ def main():
     if area:
         lines += [area, ""]
     lines += ["| 구성 | 설명 | seed | " + " | ".join(METRICS) + " |", "|---|---|---|" + "---|" * len(METRICS)]
-    for cfg in ("A1", "A3", "B2", "B3", "B4"):
+    for cfg in ("A1", "A3", "B2", "B3", "B4", "B3p64"):
         if cfg not in by:
             continue
         cells = []
@@ -75,7 +75,7 @@ def main():
     if "A1" not in by or not any(c in by for c in ("B2", "B3")):
         return
     rows, passed, over_band = [], [], []
-    for cfg in ("B2", "B3", "B4"):
+    for cfg in ("B2", "B3", "B4", "B3p64"):
         if cfg not in by:
             continue
         for ref in ("A1", "A3"):
@@ -86,13 +86,18 @@ def main():
                 sd = max(s1, s2)
                 ok = (m2 - m1) >= sd and m2 > m1
                 rows.append(f"| {cfg} − {ref} | {k} | {(m2 - m1) * 100:+.2f}%p | {sd * 100:.2f}%p | {'넘음' if ok else '못 넘음'} |")
-                if k == "AP_small" and ok and cfg != "B4":
+                if k == "AP_small" and ok and cfg in ("B2", "B3"):
                     (passed if ref == "A1" else over_band).append(cfg)
     if "B4" in by and "B3" in by:
         for k in ("AP_small", "mAP50_95"):
             (m1, s1), (m2, s2) = agg("B3", k), agg("B4", k)
             rows.append(f"| B4 − B3 | {k} | {(m2 - m1) * 100:+.2f}%p | {max(s1, s2) * 100:.2f}%p | "
                         f"{'따라가지 않아도 됨' if m2 >= m1 - max(s1, s2) else '따라가야 함'} |")
+    if "B3p64" in by and "B3" in by:
+        for k in ("AP_small", "mAP50_95"):
+            (m1, s1), (m2, s2) = agg("B3", k), agg("B3p64", k)
+            rows.append(f"| B3p64 − B3 | {k} | {(m2 - m1) * 100:+.2f}%p | {max(s1, s2) * 100:.2f}%p | "
+                        f"{'64px 영역이 나음' if m2 - m1 >= max(s1, s2) and m2 > m1 else '차이 없음/40px 유지'} |")
     if passed:
         head = (f"**통과**. {', '.join(sorted(set(passed)))}이(가) 추가 연산 없는 A1보다 AP_small에서 seed 표준편차 이상 높습니다. "
                 + (f"가로 띠(A3)보다도 높아({', '.join(sorted(set(over_band)))}) 2D 영역 자체를 기여로 주장할 수 있습니다."
@@ -102,7 +107,9 @@ def main():
                 "웨이블릿 대신 P2 헤드·고해상도 특징을 소형 영역에 집중하는 방식(Phase 3의 casc·zoom 구성)을 주 후보로 둡니다.")
     g = ["# 게이트 G4 판단 (자동, scripts/phase4_summary.py)", "", "결론: " + head, "",
          "| 비교 | 지표 | 차이 | 기준 (seed sd) | 판단 |", "|---|---|---|---|---|", *rows, "",
-         "B4는 마스크를 증강과 함께 움직이는 것이 필요한지 보는 대조군입니다(B3과 비교). 상세 표: results/phase4/summary.md"]
+         "B4는 마스크를 증강과 함께 움직이는 것이 필요한지 보는 대조군입니다(B3과 비교). B3p64는 영역을 만드는 객체 기준을 "
+         "40px 대신 64px로 넓힌 비교입니다(E0-8: P2 이득이 92px까지 남음, seed 1개라 B3 seed 표준편차로 판단). "
+         "상세 표: results/phase4/summary.md"]
     os.makedirs("results/gates", exist_ok=True)
     with open("results/gates/G4.md", "w", encoding="utf-8") as f:
         f.write("\n".join(g) + "\n")
