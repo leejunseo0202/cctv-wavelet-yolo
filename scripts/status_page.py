@@ -102,6 +102,17 @@ summary{cursor:pointer;font-weight:600}
 td.best{font-weight:700;color:var(--ok)}
 tr.mos td{border-top:2px dashed var(--line)}
 table.num td:nth-child(2),table.num th:nth-child(2){text-align:right}
+.chart{position:relative;background:var(--card);border-radius:10px;padding:8px 10px;margin:10px 0}
+.chart .ctl{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:13px;margin-bottom:6px}
+.chart select{font:inherit;font-size:13px;padding:3px 6px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--fg)}
+.chart .tg{font-size:12.5px;padding:2px 10px}
+.chart label.sw{display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+.chart svg{width:100%;height:auto;display:block}
+.chart .gl{stroke:var(--line);stroke-width:1}.chart .ax{fill:var(--mut);font-size:11px}
+.chart .mosl{stroke:var(--mut);stroke-width:1;stroke-dasharray:3 3}.chart .cross{stroke:var(--mut);stroke-width:1}
+.chart .tip{display:none;position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:12.5px;box-shadow:0 2px 8px rgba(0,0,0,.15);z-index:5;min-width:170px}
+.chart .tip div{display:flex;align-items:center;gap:6px}.chart .tip span{margin-left:auto;font-variant-numeric:tabular-nums;padding-left:10px}
+.chart .tip i{width:9px;height:9px;border-radius:2px;display:inline-block}
 """
 # panel toggles; open panels and the scroll position are kept across the auto-refresh
 JS = """
@@ -129,6 +140,63 @@ document.querySelectorAll('details[id]').forEach(d=>{
 const y=sessionStorage.getItem('exp-status-y');if(y!==null)window.scrollTo(0,+y);
 setTimeout(()=>{sessionStorage.setItem('exp-status-y',window.scrollY);location.reload();},%d000);
 """ % REFRESH_S
+CHART_JS = r"""
+// per-sweep line chart: metric picker, one toggle per run, crosshair tooltip; choices survive the refresh
+const PAL_L=['#2a78d6','#eb6834','#1baf7a','#eda100','#e87ba4','#008300','#6250d6','#e34948'];
+const PAL_D=['#3987e5','#d95926','#199e70','#c98500','#d55181','#0ca30c','#9085e9','#e66767'];
+const DASH=['', '6 4', '2 3', '10 3 2 3'];
+const METRICS={best:'최고 mAP50-95 (그때까지)',m95:'mAP50-95',m50:'mAP50',P:'Precision (P)',R:'Recall (R)'};
+function groupOf(n){const m=n.match(/^(.*?)(?:_s|_seed)(\d+)$/);return m?[m[1],+m[2]]:[n,0];}
+function drawChart(box){
+  const data=JSON.parse(box.querySelector('script').textContent), key='exp-chart-'+box.dataset.sweep;
+  const st=JSON.parse(sessionStorage.getItem(key)||'{}'); st.off=st.off||[]; st.metric=st.metric||'best'; st.from=st.from||11;
+  const dark=matchMedia('(prefers-color-scheme: dark)').matches, pal=dark?PAL_D:PAL_L;
+  const groups=[...new Set(data.runs.map(r=>groupOf(r.name)[0]))];
+  data.runs.forEach(r=>{const [g,s]=groupOf(r.name);r.color=pal[groups.indexOf(g)%pal.length];
+    r.dash=DASH[(s+Math.floor(groups.indexOf(g)/pal.length))%DASH.length];});
+  const save=()=>sessionStorage.setItem(key,JSON.stringify(st));
+  const ctl=box.querySelector('.ctl'), svg=box.querySelector('svg'), tip=box.querySelector('.tip');
+  ctl.innerHTML='<select>'+Object.entries(METRICS).map(([k,v])=>`<option value="${k}"${k==st.metric?' selected':''}>${v}</option>`).join('')+'</select>'
+    +'<select class="rng">'+[[1,'전체 epoch'],[11,'11 epoch부터'],[31,'31 epoch부터']].map(([v,t])=>`<option value="${v}"${v==st.from?' selected':''}>${t}</option>`).join('')+'</select>'
+    +'<button class="tg" data-a="all">모두</button><button class="tg" data-a="none">없음</button>'
+    +data.runs.map(r=>`<label class="sw"><input type="checkbox" data-r="${r.name}"${st.off.includes(r.name)?'':' checked'}>`
+      +`<svg width="22" height="10"><line x1="1" y1="5" x2="21" y2="5" stroke="${r.color}" stroke-width="2.5" stroke-dasharray="${r.dash}"/></svg>${r.name}</label>`).join('');
+  ctl.querySelector('select').onchange=e=>{st.metric=e.target.value;save();render();};
+  ctl.querySelector('select.rng').onchange=e=>{st.from=+e.target.value;save();render();};
+  ctl.querySelectorAll('input').forEach(c=>c.onchange=()=>{const n=c.dataset.r;
+    st.off=c.checked?st.off.filter(x=>x!==n):[...st.off,n];save();render();});
+  ctl.querySelectorAll('button').forEach(b=>b.onclick=()=>{st.off=b.dataset.a=='all'?[]:data.runs.map(r=>r.name);
+    ctl.querySelectorAll('input').forEach(c=>c.checked=!st.off.includes(c.dataset.r));save();render();});
+  const W=720,H=300,L=46,R=12,T=10,B=30;
+  function render(){
+    const on=data.runs.filter(r=>!st.off.includes(r.name)), m=st.metric;
+    const xs=Math.max(...data.runs.map(r=>r.epoch.length)), f0=Math.min(st.from,Math.max(1,xs-1));
+    const vals=on.flatMap(r=>r[m].filter((v,i)=>v!==null&&r.epoch[i]>=f0));
+    let lo=vals.length?Math.min(...vals):0, hi=vals.length?Math.max(...vals):1;
+    const pad=(hi-lo)*0.06||0.01; lo=Math.max(0,lo-pad); hi=hi+pad;
+    const X=e=>L+(e-f0)/Math.max(xs-f0,1)*(W-L-R), Y=v=>T+(1-(v-lo)/(hi-lo))*(H-T-B);
+    let g='';
+    for(let i=0;i<=5;i++){const v=lo+(hi-lo)*i/5;g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" class="gl"/><text x="${L-6}" y="${Y(v)+4}" class="ax" text-anchor="end">${v.toFixed(3)}</text>`;}
+    for(let e=10;e<=xs;e+=10)if(e>=f0)g+=`<text x="${X(e)}" y="${H-10}" class="ax" text-anchor="middle">${e}</text>`;
+    if(data.moff&&data.moff<=xs&&data.moff>=f0)g+=`<line x1="${X(data.moff)}" x2="${X(data.moff)}" y1="${T}" y2="${H-B}" class="mosl"/><text x="${X(data.moff)+4}" y="${T+12}" class="ax">mosaic 끔</text>`;
+    on.forEach(r=>{const pts=r.epoch.map((e,i)=>r[m][i]!==null&&e>=f0?`${X(e).toFixed(1)},${Y(r[m][i]).toFixed(1)}`:null).filter(Boolean);
+      g+=`<polyline points="${pts.join(' ')}" fill="none" stroke="${r.color}" stroke-width="2" stroke-dasharray="${r.dash}" stroke-linejoin="round"/>`;});
+    g+=`<line class="cross" x1="0" x2="0" y1="${T}" y2="${H-B}" visibility="hidden"/><rect x="${L}" y="${T}" width="${W-L-R}" height="${H-T-B}" fill="transparent" class="hit"/>`;
+    svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML=g;
+    const hit=svg.querySelector('.hit'), cross=svg.querySelector('.cross');
+    hit.onmousemove=ev=>{const p=svg.createSVGPoint();p.x=ev.clientX;p.y=ev.clientY;const q=p.matrixTransform(svg.getScreenCTM().inverse());
+      const e=Math.min(xs,Math.max(f0,Math.round(f0+(q.x-L)/(W-L-R)*Math.max(xs-f0,1))));
+      cross.setAttribute('x1',X(e));cross.setAttribute('x2',X(e));cross.setAttribute('visibility','visible');
+      const rows=on.map(r=>[r,r[m][e-1]]).filter(x=>x[1]!==undefined&&x[1]!==null).sort((a,b)=>b[1]-a[1]);
+      tip.innerHTML=`<b>${e} epoch · ${METRICS[m]}</b>`+rows.map(([r,v])=>`<div><i style="background:${r.color}"></i>${r.name} <span>${v.toFixed(4)}</span></div>`).join('');
+      tip.style.display='block';const bx=box.getBoundingClientRect();
+      tip.style.left=Math.min(ev.clientX-bx.left+14,bx.width-tip.offsetWidth-4)+'px';tip.style.top=(ev.clientY-bx.top+14)+'px';};
+    hit.onmouseleave=()=>{tip.style.display='none';cross.setAttribute('visibility','hidden');};
+  }
+  render();
+}
+document.querySelectorAll('.chart').forEach(drawChart);
+"""
 ICON = {"done": "✓", "run": "▶", "wait": ""}
 LABEL = {"done": "완료", "run": "진행 중", "wait": "대기"}
 
@@ -404,7 +472,14 @@ def epochs_compare_html(d):
         body.append(f"<tr{mos}><td>{i + 1}</td>{''.join(cells)}</tr>")
     note = (f'<div class="mut">검증셋 mAP50-95 (Ultralytics, 학습 중 매 epoch). 초록 굵은 글씨 = 실행별 최고 epoch'
             + (f", 점선 = mosaic을 끈 첫 epoch({moff})" if moff else "") + ". 최종 점수(COCO)는 위 표.</div>")
-    out = [f'<details id="ep-{esc(d["name"])}"><summary>에포크별 mAP50-95 비교 (실행 {len(names)}개)</summary>'
+    payload = {"moff": moff, "runs": [{"name": k, **{m: [round(x[m], 4) if x[m] == x[m] else None for x in curves[k]]
+                                                    for m in ("best", "m95", "m50", "P", "R")},
+                                        "epoch": [x["epoch"] for x in curves[k]]} for k in names]}
+    payload_json = json.dumps(payload).replace("</", "<\\/")
+    chart = (f'<div class="chart" data-sweep="{esc(d["name"])}"><div class="ctl"></div><svg></svg><div class="tip"></div>'
+             f'<script type="application/json">{payload_json}</script></div>'
+             '<div class="mut">그래프(가로축 epoch): 지표와 구간을 고르고 실행을 켜고 끄며 비교합니다. 마우스를 올리면 그 epoch의 값이 나옵니다.</div>')
+    out = [chart, f'<details id="ep-{esc(d["name"])}"><summary>에포크별 mAP50-95 비교 (실행 {len(names)}개)</summary>'
            f'{note}<div class="scroll"><table class="num">{head}{"".join(body)}</table></div></details>']
     for k in names:
         c = curves[k]
@@ -657,7 +732,7 @@ def page():
             f"<style>{CSS}</style></head><body>"
             f'<h1>실험 현황</h1><div class="sub">CCTV-Wavelet-YOLO · {now} KST · {REFRESH_S}초마다 새로고침</div>'
             f'<div class="cols"><div class="col-side">{side}</div><div class="col-main">{main}</div></div>'
-            f"<script>{JS}</script></body></html>")
+            f"<script>{JS}</script><script>{CHART_JS}</script></body></html>")
 
 
 class Handler(BaseHTTPRequestHandler):
