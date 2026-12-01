@@ -132,6 +132,7 @@ CCTV-Wavelet-YOLO/
 │   ├── sweep.py             # 학습 설정 격자 탐색 + S-tune 평가 (Phase 0.5)
 │   ├── scene_heatmaps.py    # 카메라별 2D 소형 객체 히트맵, 가로 split과 비교
 │   ├── pseudo_prior.py      # YOLO 관찰로 만든 카메라별 후보 영역 점검 (E0-7, Phase 2 C1)
+│   ├── size_threshold.py    # 크기별 recall로 소형 객체 기준(px) 계산 (E0-8)
 │   ├── freeze_recipe.py     # H1·H4 결과로 공통 레시피 자동 확정 (게이트 G0.5)
 │   ├── phase1_summary.py    # Phase 1 seed 평균·표준편차 + 게이트 G1
 │   ├── region_detect.py     # 후보 영역만 탐지, 속도-정확도 측정 + 게이트 G3 (Phase 3)
@@ -217,6 +218,7 @@ CCTV-Wavelet-YOLO/
 | E0-5 | `train.py` | 1/5 subset이 전체 데이터 결과를 대표하는지 | `results/phase0/E0-5_*.csv` |
 | E0-6 | `make_splits.py` | 카메라 hold-out 분할과 통계 | `results/phase0/splits.md`, `configs/splits/holdout_cameras.json` |
 | E0-7 | `pseudo_prior.py` | hold-out 카메라의 첫 N장을 YOLO로 관찰해 만든 후보 영역이 이후 프레임의 객체를 몇 % 면적으로 담는지 (라벨 없는 prior) | `results/phase0/pseudo_prior/summary.md` |
+| E0-8 | `size_threshold.py` | 크기별 recall(4px 구간, 1:1 매칭, 카메라 부트스트랩)로 소형 객체 기준을 계산: YOLOv8n 곡선의 꺾임점 39.4px(35.1–43.3) → 40px 유지 (`configs/small_object.yaml`) | `results/phase0/size_threshold/summary.md` |
 
 `outputs/`(히트맵 오버레이, 화각 비교 시트)에는 데이터셋 이미지가 들어가므로 커밋하지 않습니다.
 

@@ -16,7 +16,25 @@ import numpy as np
 
 IMG_EXTS = (".jpg", ".jpeg", ".png")
 FRAME_W, FRAME_H = 1920, 1080  # original AI Hub resolution, used for pixel sizes
-DEFAULT_SMALL_PX = 40  # "small" = longest side <= 40 px on the original frame
+COURSE_SMALL_PX = 40  # the course project's threshold, read off a recall plot by eye
+
+
+def _small_px():
+    """ "small" = longest side <= this many px on the original frame.
+
+    configs/small_object.yaml (written from results of scripts/size_threshold.py, E0-8) fixes
+    the value for every later step; without it the course value is used.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "small_object.yaml")
+    if os.path.exists(path):
+        import yaml
+
+        with open(path, encoding="utf-8") as f:
+            return float(yaml.safe_load(f)["small_px"])
+    return float(COURSE_SMALL_PX)
+
+
+DEFAULT_SMALL_PX = _small_px()
 
 
 def parse_name(path: str):

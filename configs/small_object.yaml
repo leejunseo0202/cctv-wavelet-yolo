@@ -1,0 +1,7 @@
+# "Small object" = longest side <= small_px pixels on the original 1920x1080 frame.
+# Fixed by E0-8 (scripts/size_threshold.py, results/phase0/size_threshold/summary.md):
+#   knee of YOLOv8n recall-by-size (logistic upper bend, s0 + 1.317 k) = 39.4 px, 95% CI 35.1-43.3
+#   (screen test, 156,859 objects, 33 cameras, camera bootstrap). 40 lies inside the interval and
+#   equals the course value, so it is kept. The P2 head still raises recall significantly up to 92 px.
+# Read by wavelet_yolo/dataset_index.py (DEFAULT_SMALL_PX), i.e. by every later step.
+small_px: 40
