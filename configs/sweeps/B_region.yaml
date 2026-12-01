@@ -1,0 +1,21 @@
+# Phase 4: the extra computation (wavelet branch) only inside each camera's small-object region
+# found by YOLO (scripts/build_region_masks.py, observer = Phase 1 A1_s0, no labels), instead of
+# the horizontal band. Same network, recipe, split and scoring as Phase 1, so B1 = A3 (band 0.4 +
+# ramp) and the reference without extra computation = A1 come from results/sweeps/A_ablation.csv.
+#   B2 hard mask (follows mosaic / scale / flip)   B3 soft mask (follows augmentation)
+#   B4 soft mask that does NOT follow augmentation (is moving the mask with the image needed?)
+# Seed 0 of all three first, then seeds 1-2 of B2 / B3.
+name: B_region
+data: data/splits/data_screen.yaml
+eval_split: test
+recipe: configs/recipe_final.yaml
+model: configs/yolov8n-p2-wavelet.yaml
+common: {}
+runs:
+  - {name: B2_s0, set: {seed: 0}, wavelet: {region_masks: results/phase4/masks_hard.npz}}
+  - {name: B3_s0, set: {seed: 0}, wavelet: {region_masks: results/phase4/masks_soft.npz}}
+  - {name: B4_s0, set: {seed: 0}, wavelet: {region_masks: results/phase4/masks_soft.npz, static_mask: true}}
+  - {name: B2_s1, set: {seed: 1}, wavelet: {region_masks: results/phase4/masks_hard.npz}}
+  - {name: B3_s1, set: {seed: 1}, wavelet: {region_masks: results/phase4/masks_soft.npz}}
+  - {name: B2_s2, set: {seed: 2}, wavelet: {region_masks: results/phase4/masks_hard.npz}}
+  - {name: B3_s2, set: {seed: 2}, wavelet: {region_masks: results/phase4/masks_soft.npz}}

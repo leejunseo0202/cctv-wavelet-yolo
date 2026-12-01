@@ -25,6 +25,9 @@ Scene-adaptive split ratio (single-camera batches, per-camera ratio):
     python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_scene \
         --scene-priors configs/scene_priors.json --no-mosaic
 
+Region mask instead of the horizontal split (Phase 4; masks from scripts/build_region_masks.py):
+    python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name B2 --region-masks results/phase4/masks_hard.npz
+
 With the shared recipe and extra overrides:
     python scripts/train.py --model configs/yolov8n-p2.yaml --name A1 --recipe configs/recipe.yaml --set lr0=0.02
 
@@ -76,8 +79,14 @@ def build_overrides(args):
 def main(args):
     wavelet_yolo.configure(split_ratio=args.split_ratio, ramp=not args.no_ramp)
     kwargs = {}
+    if args.scene_priors and args.region_masks:
+        raise SystemExit("--scene-priors and --region-masks cannot be combined")
     if args.scene_priors:
         kwargs["trainer"] = make_scene_trainer(load_scene_priors(args.scene_priors), args.split_ratio)
+    if args.region_masks:
+        from wavelet_yolo.region_mask import load_masks, make_region_trainer
+
+        kwargs["trainer"] = make_region_trainer(load_masks(args.region_masks), static=args.static_mask)
 
     if args.resume:
         YOLO(args.resume).train(resume=True, **kwargs)
@@ -109,4 +118,7 @@ if __name__ == "__main__":
     p.add_argument("--scene-priors", default=None, help="enable scene-adaptive split ratio")
     p.add_argument("--no-mosaic", action="store_true", help="disable geometry-changing augmentations")
     p.add_argument("--no-ramp", action="store_true", help="no vertical ramp (with --split-ratio 1.0: full-image wavelet)")
+    p.add_argument("--region-masks", default=None, help="per-camera 2D mask .npz for the wavelet branch (Phase 4)")
+    p.add_argument("--static-mask", action="store_true",
+                   help="with --region-masks: training mask does not follow augmentation (ablation)")
     main(p.parse_args())

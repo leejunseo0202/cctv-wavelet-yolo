@@ -12,7 +12,7 @@ Sweep yaml:
     eval_split: val
     recipe: configs/recipe.yaml             # shared base recipe (optional)
     common: {epochs: 30, seed: 0}           # applied to every run
-    wavelet: {split_ratio: 0.4}             # optional: split_ratio, no_ramp, scene_priors
+    wavelet: {split_ratio: 0.4}             # optional: split_ratio, no_ramp, scene_priors, region_masks, static_mask
     runs:
       - name: sgd_0.01
         set: {optimizer: SGD, lr0: 0.01}    # per-run Ultralytics args
@@ -165,6 +165,10 @@ def wavelet_flags(w):
         flags.append("--no-ramp")
     if w.get("scene_priors"):
         flags += ["--scene-priors", w["scene_priors"]]
+    if w.get("region_masks"):
+        flags += ["--region-masks", w["region_masks"]]
+    if w.get("static_mask"):
+        flags.append("--static-mask")
     return flags
 
 
@@ -202,6 +206,10 @@ def evaluate_run(cfg, run, run_dir, device):
     ratio = float(w.get("split_ratio", wavelet_yolo.DEFAULT_SPLIT_RATIO))
     wavelet_yolo.configure(split_ratio=ratio, channel_order="train", ramp=not w.get("no_ramp", False))
     validator = make_scene_validator(load_scene_priors(w["scene_priors"]), ratio) if w.get("scene_priors") else None
+    if w.get("region_masks"):
+        from wavelet_yolo.region_mask import load_masks, make_region_validator
+
+        validator = make_region_validator(load_masks(w["region_masks"]))
     return evaluate(
         os.path.join(run_dir, "weights", "best.pt"), cfg["data"], split=cfg.get("eval_split", "val"),
         imgsz=int(run["params"].get("imgsz", 640)), device=device, validator=validator,

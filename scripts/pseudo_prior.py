@@ -76,7 +76,7 @@ def detect(weights, paths, conf, imgsz, device, batch):
     out = {}
     for i in range(0, len(paths), 256):
         chunk = paths[i:i + 256]
-        for p, r in zip(chunk, model.predict(chunk, imgsz=imgsz, conf=conf, device=device, half=True,
+        for p, r in zip(chunk, model.predict(chunk, imgsz=imgsz, conf=conf, device=device, half=str(device) != "cpu",
                                              batch=batch, verbose=False, stream=True)):
             b = r.boxes
             out[p] = np.concatenate([b.cls.cpu().numpy()[:, None], b.xywhn.cpu().numpy()], 1).astype(np.float32) \

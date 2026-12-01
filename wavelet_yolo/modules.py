@@ -18,6 +18,13 @@ WaveletFusionBlock
 
 The ``split_ratio`` used by every WTCBlock is a process-wide value so that
 scene-adaptive training can change it per batch (see ``wavelet_yolo.scene``).
+
+Region mask (Phase 4)
+    ``set_region_mask(mask)`` replaces the horizontal split by a 2D mask: the
+    wavelet branch is computed on the whole feature map and multiplied by
+    ``mask`` (B or 1, 1, H, W) in [0, 1] given at network-input resolution and
+    resized to each feature map. The mask is the camera's small-object region
+    found by YOLO (see ``wavelet_yolo.region_mask``). ``None`` restores the split.
 """
 
 import sys
@@ -75,6 +82,19 @@ def set_ramp(enabled: bool) -> None:
     _use_ramp = bool(enabled)
 
 
+_region_mask = None
+
+
+def set_region_mask(mask) -> None:
+    """2D mask (tensor (B or 1, 1, H, W) in [0, 1] at network-input resolution) or None."""
+    global _region_mask
+    _region_mask = mask
+
+
+def get_region_mask():
+    return _region_mask
+
+
 def configure(split_ratio=None, channel_order=None, ramp=None) -> None:
     """Set several WTCBlock options at once (``None`` leaves an option unchanged).
 
@@ -100,6 +120,8 @@ class WTCBlock(nn.Module):
         self.upsample = nn.Upsample(scale_factor=2, mode="nearest")
 
     def forward(self, x):
+        if _region_mask is not None:
+            return self._forward_masked(x, _region_mask)
         ratio = _split_ratio
         if isinstance(ratio, list):
             if len(ratio) != x.shape[0]:
@@ -139,6 +161,25 @@ class WTCBlock(nn.Module):
 
         bottom = torch.zeros(B, C, H - split_h, W, device=x.device, dtype=top.dtype)
         return torch.cat([top, bottom], dim=2)
+
+
+    def _forward_masked(self, x, mask):
+        B, C, H, W = x.shape
+        orig_dtype = x.dtype
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            self.dwt.float()
+            _, yh = self.dwt(x.float())
+            yh_tensor = yh[0]
+            if _channel_order == "legacy":
+                yh_tensor = yh_tensor.permute(0, 2, 1, 3, 4)
+            yh_tensor = yh_tensor.reshape(B, -1, yh_tensor.shape[-2], yh_tensor.shape[-1])
+        out = self.upsample(self.edge_conv(yh_tensor.to(orig_dtype)))
+        if out.shape[-2:] != (H, W):
+            out = F.interpolate(out, size=(H, W), mode="nearest")
+        m = F.interpolate(mask.to(device=x.device, dtype=out.dtype), size=(H, W), mode="area")
+        if m.shape[0] not in (1, B):
+            raise ValueError(f"region mask batch {m.shape[0]} for a batch of {B}")
+        return out * m
 
 
 class WaveletFusionBlock(nn.Module):

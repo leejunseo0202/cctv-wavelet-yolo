@@ -262,17 +262,19 @@ stages:
       - id: D
         title: "D1~D3 영역 제한 탐지와 속도"
         what: >-
-          D1 입력 단계: 후보 영역을 덮는 타일만 잘라 탐지 · D2 특징 단계: 전체 프레임을 가볍게 보고, 연산이 큰 P2 헤드는
-          소형 객체 영역 타일에서만 계산 · D3 영역 임계값을 바꿔 가며 정확도-속도 곡선을 그려 YOLOv8n, YOLOv8n-P2,
-          YOLO11n과 비교.
+          Phase 1이 끝나면 자동으로 실행됩니다. hold-out 카메라 14대마다 첫 200장을 A1_s0(P2)으로 관찰해 후보 영역을 한 번
+          정하고, 이후 프레임을 영역 안에서만 탐지합니다. D1 후보 영역을 덮는 사각형 1개 / 2개만 잘라 탐지(검출의 95·99·100%를
+          담는 크기) · D2 YOLOv8n은 후보 영역에서, 연산이 큰 P2 모델은 소형 객체 사각형에서만 · D3 모든 구성의 지연시간
+          (FP16, batch 1)과 mAP·AP_small을 함께 그린 속도-정확도 그림. 참고로 P2 전체 화면 + 소형 영역 2배 확대 재탐지(zoom)도
+          잽니다. YOLO11n은 Phase 6에서 추가합니다.
         why: >-
           연구 목표가 "YOLO보다 빠르고 정확한" 방법입니다. E0-7에서 소형 객체 95%가 화면 약 8% 안에 있었으므로, 비싼 연산을
           그 부분에만 쓰면 큰 속도 이득을 기대할 수 있습니다. P2 헤드가 연산 증가(8.1 → 12.2 GFLOPs)의 주원인이라 D2가
-          특히 중요합니다.
-        decide: "게이트 G3: 영역 제한 방식, 속도를 주장할 수 있는지"
+          특히 중요합니다. 영역 밖 객체는 놓친 것으로 계산하므로, 영역을 좁힌 대가도 함께 드러납니다.
+        decide: "게이트 G3: 영역 제한 방식, 속도를 주장할 수 있는지 (자동 판단 → results/gates/G3.md)"
         done: [{exists: results/phase3/summary.md}]
-        running: "phase3|benchmark_fps"
-        results: [results/phase3/summary.md]
+        running: "region_detect"
+        results: [results/phase3/summary.md, results/phase3/speed_accuracy.png, results/gates/G3.md]
 
   - id: phase4
     title: Phase 4 · 후보 영역 안 소형 객체 보강 (정확도)
@@ -286,17 +288,20 @@ stages:
       웨이블릿 기여가 없으면 웨이블릿 대신 P2 헤드·고해상도 특징을 그 영역에 집중하는 쪽으로 바꿉니다.
     steps:
       - id: B
-        title: "B1~B5 추가 연산 영역 비교"
+        title: "B1~B4 추가 연산 영역 비교"
         what: >-
-          B1 가로 split(개별연구 방식) · B2 YOLO로 찾은 소형 객체 영역(hard mask) · B3 같은 영역의 soft mask ·
-          B4 증강(mosaic·뒤집기·확대)에 맞춰 마스크도 같이 변환 · B5 영역 밖의 P2 헤드 예측 억제.
+          Phase 3 다음에 자동으로 이어집니다. A1_s0으로 모든 카메라의 첫 200장을 관찰해 카메라별 소형 객체 영역 마스크를
+          만든 뒤(라벨 사용 안 함), 웨이블릿 분기를 그 영역에만 적용해 학습합니다. B1 가로 띠(= Phase 1의 A3) · B2 YOLO 소형
+          영역 hard 마스크 · B3 soft 마스크 · B4 soft 마스크를 증강(mosaic·확대·뒤집기)과 함께 움직이지 않은 대조군.
+          마스크는 이미지의 4번째 채널로 실려서 증강 때 픽셀과 똑같이 움직입니다. B2·B3은 seed 3개, B4는 1개이고, 기준은
+          Phase 1의 A1(추가 연산 없음)과 A3입니다. 영역 밖 P2 예측 억제(B5)는 결과를 보고 추가합니다.
         why: >-
-          같은 추가 연산이라도 소형 객체가 실제로 나오는 곳에만 쓰면 더 적은 연산으로 소형 객체를 더 잘 잡는다는 가설을
+          같은 추가 연산이라도 소형 객체가 실제로 나오는 곳에만 쓰면 더 적은 면적으로 소형 객체를 더 잘 잡는다는 가설을
           검증합니다. 영역은 Phase 2의 라벨 없는 방식으로 만든 것을 씁니다.
-        decide: "게이트 G4: 추가 연산의 종류와 적용 영역"
-        done: [{exists: results/phase4/summary.md}]
-        running: "sweeps/B_|phase4"
-        results: [results/phase4/summary.md]
+        decide: "게이트 G4: 추가 연산의 종류와 적용 영역 (자동 판단 → results/gates/G4.md)"
+        done: [{sweep: configs/sweeps/B_region.yaml}, {exists: results/phase4/summary.md}]
+        running: "sweeps/B_|build_region_masks|phase4"
+        results: [results/phase4/summary.md, results/phase4/masks.md, results/phase4/masks.png, results/gates/G4.md]
 
   - id: phase5
     title: Phase 5 · 일반화

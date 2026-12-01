@@ -107,6 +107,7 @@ CCTV-Wavelet-YOLO/
 │   ├── modules.py           #   WTCBlock, WaveletFusionBlock, split ratio / channel order / ramp 설정
 │   ├── scene.py             #   카메라별 배치 샘플러, scene-adaptive trainer / validator
 │   ├── dataset_index.py     #   파일명(카메라·날짜·프레임)과 라벨 통계
+│   ├── region_mask.py       #   카메라별 2D 영역 마스크를 4번째 채널로 실어 증강과 함께 이동 (Phase 4)
 │   └── coco_eval.py         #   COCO 방식 AP_small/medium/large 평가
 ├── configs/
 │   ├── data.yaml            # 클래스 정의 템플릿 (실제 경로는 서버에서 data/data.yaml로 생성)
@@ -115,7 +116,8 @@ CCTV-Wavelet-YOLO/
 │   ├── scene_priors.json    # 카메라별 split ratio (서버에서 생성 후 커밋)
 │   ├── scene_priors_course.json  # 개별연구 값 (잘못된 720p 라벨 기준, 재현용)
 │   ├── recipe.yaml          # 모든 모델이 공유하는 학습 레시피 (Phase 0.5에서 확정)
-│   ├── sweeps/              # Phase 0.5 단계별 탐색 설정 (H1~H4)
+│   ├── sweeps/              # 단계별 학습 설정 (H1~H4, A_ablation, B_region)
+│   ├── queues/              # 서버 자동 대기열 (overnight_1~4)
 │   └── splits/              # 카메라 hold-out 분할 정의 (서버에서 생성 후 커밋)
 ├── scripts/
 │   ├── setup_server.sh      # GPU 서버 초기 설정 (패키지, 데이터 변환, data.yaml, 분할)
@@ -129,7 +131,12 @@ CCTV-Wavelet-YOLO/
 │   ├── make_splits.py       # screening subset, 카메라 hold-out, 튜닝용(S-tune) 분할
 │   ├── sweep.py             # 학습 설정 격자 탐색 + S-tune 평가 (Phase 0.5)
 │   ├── scene_heatmaps.py    # 카메라별 2D 소형 객체 히트맵, 가로 split과 비교
-│   ├── pseudo_prior.py      # YOLO 관찰로 만든 카메라별 후보 영역 점검 (E0-7)
+│   ├── pseudo_prior.py      # YOLO 관찰로 만든 카메라별 후보 영역 점검 (E0-7, Phase 2 C1)
+│   ├── freeze_recipe.py     # H1·H4 결과로 공통 레시피 자동 확정 (게이트 G0.5)
+│   ├── phase1_summary.py    # Phase 1 seed 평균·표준편차 + 게이트 G1
+│   ├── region_detect.py     # 후보 영역만 탐지, 속도-정확도 측정 + 게이트 G3 (Phase 3)
+│   ├── build_region_masks.py  # YOLO 관찰로 카메라별 소형 객체 영역 마스크 생성 (Phase 4)
+│   ├── phase4_summary.py    # Phase 4 요약 + 게이트 G4
 │   ├── check_views.py       # 카메라별 날짜 간 화각 변화(PTZ) 점검
 │   ├── phase0_probe.py      # 학습된 모델의 웨이블릿 의존도 점검 (재학습 없음)
 │   ├── train.py             # baseline / proposed / ablation 학습
@@ -229,6 +236,17 @@ python scripts/sweep.py configs/sweeps/H3_aug.yaml    --device 0   # 증강 (mos
 python scripts/sweep.py configs/sweeps/H4_confirm.yaml --device 0  # H2·H3 결과로 상위 2개 레시피를 자동 선택해 확인
 ```
 
+이후 단계는 서버 대기열(`configs/queues/overnight_3.txt`, `overnight_4.txt`)로 자동으로 이어집니다.
+
+```bash
+python scripts/freeze_recipe.py                                   # 게이트 G0.5 → configs/recipe_final.yaml
+python scripts/sweep.py configs/sweeps/A_ablation.yaml --device 0  # Phase 1 ablation (+ phase1_summary.py → G1)
+python scripts/pseudo_prior.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt --out results/phase2  # Phase 2 C1
+python scripts/region_detect.py --v8n runs/sweeps/A_ablation/A0_s0/weights/best.pt     --p2 runs/sweeps/A_ablation/A1_s0/weights/best.pt              # Phase 3 → G3
+python scripts/build_region_masks.py --weights runs/sweeps/A_ablation/A1_s0/weights/best.pt
+python scripts/sweep.py configs/sweeps/B_region.yaml --device 0    # Phase 4 (+ phase4_summary.py → G4)
+```
+
 - 단계마다 결과표가 `results/sweeps/<단계>.md`에 생깁니다. 최적값을 `configs/recipe.yaml`에 옮긴 뒤 다음 단계로 넘어갑니다.
 - 끝나면 `v0.2.0` 태그를 붙이고, 이후에는 레시피를 바꾸지 않습니다.
 - **중단돼도 괜찮습니다.** 같은 명령을 다시 실행하면 끝난 실행은 건너뛰고, 중단된 실행은 `last.pt`에서 이어서 학습합니다.
@@ -251,6 +269,9 @@ python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed
 # Ablation: 웨이블릿 제거 / 웨이블릿 전체 영역(split·램프 없음)
 python scripts/train.py --model configs/yolov8n-p2.yaml --name p2_only
 python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name wtc_full --split-ratio 1.0 --no-ramp
+
+# 카메라별 2D 영역 마스크 (Phase 4, 마스크는 build_region_masks.py로 생성)
+python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name region_hard     --region-masks results/phase4/masks_hard.npz
 
 # Scene-adaptive
 python scripts/train.py --model configs/yolov8n-p2-wavelet.yaml --name proposed_scene \
